@@ -1,0 +1,419 @@
+/* usbcam: grab a JPEG still from a USB Video Class (UVC) webcam on QNX 8 with libusbdi.
+ *
+ * The camera streams Motion-JPEG over an isochronous endpoint. We negotiate the format with
+ * PROBE/COMMIT, turn on the streaming alternate, collect the payloads of one frame and write
+ * it as a .jpg (the standard Huffman tables are added when the camera leaves them out).
+ *
+ *   usbcam -d                       dump the video formats and frame sizes
+ *   usbcam [-f FRAME] [-s SKIP] -o FILE
+ *                                   save one frame (after SKIP frames, so exposure can settle)
+ *   options: -v VID -p PID (hex, default 1224 2a25)  -V verbose
+ *            -f frame index of the MJPEG format (see -d; default: 640x480 if offered)
+ *            -s frames to skip first (default 20)  -n count: save COUNT frames as FILE-1.jpg ...
+ *
+ * Build: qcc -Vgcc_ntoaarch64le -O2 -Wall -o usbcam usbcam.c -lusbdi
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <unistd.h>
+#include <errno.h>
+#include <signal.h>
+#include <pthread.h>
+#include <time.h>
+#include <sys/usbdi.h>
+
+static uint32_t vid = 0x1224, pid = 0x2a25;     /* -v/-p: the desk camera (Jieli UVC) */
+static volatile const char *stage = "start";
+static struct usbd_connection *conn;
+static struct usbd_device *dev;
+static usbd_device_instance_t inst;
+static int have_dev, verbose;
+static pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
+static volatile sig_atomic_t stop;
+
+static void insertion(struct usbd_connection *c, usbd_device_instance_t *in)
+{
+    (void)c;
+    pthread_mutex_lock(&mtx);
+    /* with wildcards we see every device: keep the first one that has a video interface (checked later) */
+    if (!have_dev) { inst = *in; have_dev = 1; pthread_cond_signal(&cv); }
+    pthread_mutex_unlock(&mtx);
+}
+static void removal(struct usbd_connection *c, usbd_device_instance_t *in) { (void)c; (void)in; stop = 1; }
+static void on_sig(int s) { (void)s; stop = 1; }
+static void on_alarm(int s)
+{
+    (void)s;
+    char m[160];
+    int n = snprintf(m, sizeof m, "usbcam: timed out at stage '%s'\n", (const char *)stage);
+    write(2, m, n);
+    _exit(4);
+}
+
+/* ---------- descriptors ---------- */
+static uint8_t cfgbuf[8192];
+static int cfglen;
+static int bcd_uvc = 0x0100;
+static int vc_if = -1, vs_if = -1;
+static int mjpeg_fmt = -1;                      /* bFormatIndex of MJPEG */
+typedef struct { int idx, w, h; uint32_t interval; } frame_t;
+static frame_t frames[16];
+static int nframes;
+typedef struct { int alt, ep, maxp; } salt_t; /* streaming alternates with an iso IN endpoint */
+static salt_t salts[16];
+static int nsalts;
+
+static int read_config(void)
+{
+    int rt = USB_DIRECTION_HOST | USB_TYPE_STANDARD | USB_RECIPIENT_DEVICE;
+    int r = usbd_descriptor(dev, 0, USB_DESC_CONFIGURATION, rt, 0, 0, cfgbuf, 9);
+    if (r != EOK) { fprintf(stderr, "usbcam: get config header: %s\n", strerror(r)); return -1; }
+    cfglen = cfgbuf[2] | (cfgbuf[3] << 8);
+    if (cfglen > (int)sizeof cfgbuf) cfglen = sizeof cfgbuf;
+    r = usbd_descriptor(dev, 0, USB_DESC_CONFIGURATION, rt, 0, 0, cfgbuf, cfglen);
+    if (r != EOK) { fprintf(stderr, "usbcam: get config: %s\n", strerror(r)); return -1; }
+    return 0;
+}
+
+static void parse_config(int print)
+{
+    int cur_if = -1, cur_alt = 0, cls = 0, sub = 0, in_mjpeg = 0;
+    for (int o = 0; o + 2 <= cfglen && cfgbuf[o] >= 2; o += cfgbuf[o]) {
+        uint8_t *d = cfgbuf + o, len = d[0], type = d[1];
+        if (type == USB_DESC_INTERFACE) {
+            cur_if = d[2]; cur_alt = d[3]; cls = d[5]; sub = d[6];
+            if (cls == 14 && sub == 1 && vc_if < 0) vc_if = cur_if;
+            if (cls == 14 && sub == 2 && vs_if < 0) vs_if = cur_if;
+            if (print && cls == 14) printf("Interface %d alt %d  %s\n", cur_if, cur_alt, sub == 1 ? "video control" : "video streaming");
+        } else if (type == USB_DESC_ENDPOINT && cls == 14 && sub == 2 && cur_if == vs_if) {
+            int addr = d[2], attr = d[3], w = d[4] | (d[5] << 8);
+            int maxp = (w & 0x7ff) * (1 + ((w >> 11) & 3));
+            if ((addr & 0x80) && (attr & 3) == 1 && nsalts < 16) {
+                salts[nsalts].alt = cur_alt; salts[nsalts].ep = addr; salts[nsalts].maxp = maxp; nsalts++;
+                if (print) printf("  alt %d: iso IN 0x%02x, %d bytes per microframe\n", cur_alt, addr, maxp);
+            }
+        } else if (type == 0x24 && cls == 14) {
+            if (sub == 1 && d[2] == 0x01 && len >= 5) bcd_uvc = d[3] | (d[4] << 8);
+            if (sub != 2) continue;
+            if (d[2] == 0x06 && len >= 11) {          /* VS_FORMAT_MJPEG */
+                in_mjpeg = 1; mjpeg_fmt = d[3];
+                if (print) printf("  format %d: MJPEG, %d frame sizes\n", d[3], d[4]);
+            } else if (d[2] == 0x04 || d[2] == 0x10) { /* uncompressed / frame-based: not used */
+                in_mjpeg = 0;
+                if (print) printf("  format %d: %s (not used)\n", d[3], d[2] == 0x04 ? "uncompressed" : "frame based");
+            } else if (d[2] == 0x07 && in_mjpeg && len >= 26 && nframes < 16) {   /* VS_FRAME_MJPEG */
+                frame_t *f = &frames[nframes++];
+                f->idx = d[3]; f->w = d[5] | d[6] << 8; f->h = d[7] | d[8] << 8;
+                f->interval = d[21] | d[22] << 8 | d[23] << 16 | (uint32_t)d[24] << 24;
+                if (print) printf("    frame %d: %dx%d, %.0f fps\n", f->idx, f->w, f->h, f->interval ? 1e7 / f->interval : 0);
+            }
+        }
+    }
+}
+
+/* ---------- class requests on the streaming interface ---------- */
+static struct usbd_pipe *ctrl;
+
+static int vs_req(int dir_in, int req, int sel, uint8_t *data, int len)
+{
+    struct usbd_urb *urb = usbd_alloc_urb(NULL);
+    uint8_t *b = usbd_alloc(len);
+    if (!dir_in) memcpy(b, data, len); else memset(b, 0, len);
+    usbd_setup_vendor(urb, dir_in ? URB_DIR_IN : URB_DIR_OUT, req, USB_TYPE_CLASS | USB_RECIPIENT_INTERFACE,
+                      sel << 8, vs_if, b, len);
+    int r = usbd_io(urb, ctrl, NULL, NULL, 1000);
+    if (dir_in && r == EOK) memcpy(data, b, len);
+    usbd_free(b); usbd_free_urb(urb);
+    return r;
+}
+
+/* ---------- JPEG helpers ---------- */
+/* Standard Huffman tables (ITU T.81 Annex K.3), as one DHT segment. MJPEG cameras often omit it. */
+static const uint8_t dc_l_bits[16] = {0,1,5,1,1,1,1,1,1,0,0,0,0,0,0,0};
+static const uint8_t dc_c_bits[16] = {0,3,1,1,1,1,1,1,1,1,1,0,0,0,0,0};
+static const uint8_t ac_l_bits[16] = {0,2,1,3,3,2,4,3,5,5,4,4,0,0,1,0x7d};
+static const uint8_t ac_c_bits[16] = {0,2,1,2,4,4,3,4,7,5,4,4,0,1,2,0x77};
+static const uint8_t ac_l_val[162] = {
+  0x01,0x02,0x03,0x00,0x04,0x11,0x05,0x12,0x21,0x31,0x41,0x06,0x13,0x51,0x61,0x07,
+  0x22,0x71,0x14,0x32,0x81,0x91,0xa1,0x08,0x23,0x42,0xb1,0xc1,0x15,0x52,0xd1,0xf0,
+  0x24,0x33,0x62,0x72,0x82,0x09,0x0a,0x16,0x17,0x18,0x19,0x1a,0x25,0x26,0x27,0x28,
+  0x29,0x2a,0x34,0x35,0x36,0x37,0x38,0x39,0x3a,0x43,0x44,0x45,0x46,0x47,0x48,0x49,
+  0x4a,0x53,0x54,0x55,0x56,0x57,0x58,0x59,0x5a,0x63,0x64,0x65,0x66,0x67,0x68,0x69,
+  0x6a,0x73,0x74,0x75,0x76,0x77,0x78,0x79,0x7a,0x83,0x84,0x85,0x86,0x87,0x88,0x89,
+  0x8a,0x92,0x93,0x94,0x95,0x96,0x97,0x98,0x99,0x9a,0xa2,0xa3,0xa4,0xa5,0xa6,0xa7,
+  0xa8,0xa9,0xaa,0xb2,0xb3,0xb4,0xb5,0xb6,0xb7,0xb8,0xb9,0xba,0xc2,0xc3,0xc4,0xc5,
+  0xc6,0xc7,0xc8,0xc9,0xca,0xd2,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0xd9,0xda,0xe1,0xe2,
+  0xe3,0xe4,0xe5,0xe6,0xe7,0xe8,0xe9,0xea,0xf1,0xf2,0xf3,0xf4,0xf5,0xf6,0xf7,0xf8,
+  0xf9,0xfa };
+static const uint8_t ac_c_val[162] = {
+  0x00,0x01,0x02,0x03,0x11,0x04,0x05,0x21,0x31,0x06,0x12,0x41,0x51,0x07,0x61,0x71,
+  0x13,0x22,0x32,0x81,0x08,0x14,0x42,0x91,0xa1,0xb1,0xc1,0x09,0x23,0x33,0x52,0xf0,
+  0x15,0x62,0x72,0xd1,0x0a,0x16,0x24,0x34,0xe1,0x25,0xf1,0x17,0x18,0x19,0x1a,0x26,
+  0x27,0x28,0x29,0x2a,0x35,0x36,0x37,0x38,0x39,0x3a,0x43,0x44,0x45,0x46,0x47,0x48,
+  0x49,0x4a,0x53,0x54,0x55,0x56,0x57,0x58,0x59,0x5a,0x63,0x64,0x65,0x66,0x67,0x68,
+  0x69,0x6a,0x73,0x74,0x75,0x76,0x77,0x78,0x79,0x7a,0x82,0x83,0x84,0x85,0x86,0x87,
+  0x88,0x89,0x8a,0x92,0x93,0x94,0x95,0x96,0x97,0x98,0x99,0x9a,0xa2,0xa3,0xa4,0xa5,
+  0xa6,0xa7,0xa8,0xa9,0xaa,0xb2,0xb3,0xb4,0xb5,0xb6,0xb7,0xb8,0xb9,0xba,0xc2,0xc3,
+  0xc4,0xc5,0xc6,0xc7,0xc8,0xc9,0xca,0xd2,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0xd9,0xda,
+  0xe2,0xe3,0xe4,0xe5,0xe6,0xe7,0xe8,0xe9,0xea,0xf2,0xf3,0xf4,0xf5,0xf6,0xf7,0xf8,
+  0xf9,0xfa };
+
+static int put_table(uint8_t *o, int cls_id, const uint8_t *bits, const uint8_t *val)
+{
+    int n = 0, cnt = 0;
+    o[n++] = cls_id;
+    for (int i = 0; i < 16; i++) { o[n++] = bits[i]; cnt += bits[i]; }
+    for (int i = 0; i < cnt; i++) o[n++] = val ? val[i] : (uint8_t)i;
+    return n;
+}
+
+static int write_jpeg(const char *path, const uint8_t *f, size_t n)
+{
+    /* is there a DHT before the scan? */
+    size_t sos = 0; int has_dht = 0;
+    for (size_t i = 2; i + 4 < n; ) {
+        if (f[i] != 0xff) { i++; continue; }
+        uint8_t m = f[i + 1];
+        if (m == 0xc4) has_dht = 1;
+        if (m == 0xda) { sos = i; break; }
+        if (m == 0xd8 || m == 0x01 || (m >= 0xd0 && m <= 0xd7) || m == 0xff) { i += 2; continue; }
+        i += 2 + (f[i + 2] << 8 | f[i + 3]);
+    }
+    char tmp[512];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *fo = fopen(tmp, "wb");
+    if (!fo) { perror(tmp); return -1; }
+    if (!has_dht && sos) {
+        uint8_t seg[600]; int k = 4;
+        k += put_table(seg + k, 0x00, dc_l_bits, NULL);
+        k += put_table(seg + k, 0x10, ac_l_bits, ac_l_val);
+        k += put_table(seg + k, 0x01, dc_c_bits, NULL);
+        k += put_table(seg + k, 0x11, ac_c_bits, ac_c_val);
+        seg[0] = 0xff; seg[1] = 0xc4; seg[2] = (k - 2) >> 8; seg[3] = (k - 2) & 0xff;
+        fwrite(f, 1, sos, fo); fwrite(seg, 1, k, fo); fwrite(f + sos, 1, n - sos, fo);
+    } else fwrite(f, 1, n, fo);
+    fclose(fo);
+    if (rename(tmp, path) != 0) { perror(path); return -1; }
+    if (verbose) fprintf(stderr, "usbcam: wrote %s (%zu bytes%s)\n", path, n, has_dht ? "" : ", added DHT");
+    return 0;
+}
+
+/* ---------- streaming ---------- */
+#define NURB 8
+#define NPK 32                                 /* packets (microframes) per URB */
+static struct usbd_pipe *iso;
+static int maxp;
+typedef struct { struct usbd_urb *urb; uint8_t *buf; usbd_isoch_frame_request_t *fl; } slot_t;
+static slot_t slots[NURB];
+static uint8_t *frame; static size_t flen, fcap;
+static int fid = -1, ferr;
+static int got, skip = 20, want = 1;
+static const char *out;
+static long pk_ok, pk_bad, frames_seen;
+
+static void finish_frame(void)
+{
+    if (flen > 4 && frame[0] == 0xff && frame[1] == 0xd8 && !ferr) {
+        frames_seen++;
+        if (frames_seen > skip && got < want) {
+            char path[512];
+            if (want == 1) snprintf(path, sizeof path, "%s", out);
+            else {
+                const char *dot = strrchr(out, '.');
+                int bl = dot ? (int)(dot - out) : (int)strlen(out);
+                snprintf(path, sizeof path, "%.*s-%d%s", bl, out, got + 1, dot ? dot : ".jpg");
+            }
+            if (write_jpeg(path, frame, flen) == 0) got++;
+            if (got >= want) stop = 1;
+        }
+    } else if (verbose && flen) fprintf(stderr, "usbcam: dropped frame (%zu bytes, err %d)\n", flen, ferr);
+    flen = 0; ferr = 0;
+}
+
+static void add_packet(const uint8_t *p, uint32_t n)
+{
+    if (n < 2) return;
+    uint32_t hl = p[0];
+    if (hl < 2 || hl > n) return;
+    uint8_t fl = p[1];
+    int this_fid = fl & 1;
+    if (fid >= 0 && this_fid != fid && flen) finish_frame();      /* new frame started */
+    fid = this_fid;
+    if (fl & 0x40) ferr = 1;
+    uint32_t dl = n - hl;
+    if (dl) {
+        if (flen + dl > fcap) { fcap = (flen + dl) * 2; frame = realloc(frame, fcap); }
+        memcpy(frame + flen, p + hl, dl); flen += dl;
+    }
+    if (fl & 0x02) finish_frame();                                 /* end of frame */
+}
+
+static void submit(int i);
+static void iso_done(struct usbd_urb *urb, struct usbd_pipe *p, void *h)
+{
+    (void)p;
+    int i = (int)(intptr_t)h;
+    uint32_t st = 0, len = 0;
+    usbd_urb_status(urb, &st, &len);
+    pthread_mutex_lock(&mtx);
+    for (int k = 0; k < NPK; k++) {
+        uint32_t n = slots[i].fl[k].frame_len;
+        if (n > (uint32_t)maxp) n = maxp;
+        if (slots[i].fl[k].frame_status != 0 && n == 0) { pk_bad++; continue; }
+        pk_ok++;
+        add_packet(slots[i].buf + k * maxp, n);
+    }
+    pthread_cond_signal(&cv);
+    pthread_mutex_unlock(&mtx);
+    if (!stop) submit(i);
+}
+
+static void submit(int i)
+{
+    for (int k = 0; k < NPK; k++) { slots[i].fl[k].frame_len = maxp; slots[i].fl[k].frame_status = 0; }
+    usbd_setup_isochronous_stream(slots[i].urb, URB_DIR_IN | URB_ISOCH_ASAP, 0, slots[i].buf, NPK * maxp, slots[i].fl, NPK);
+    int r = usbd_io(slots[i].urb, iso, iso_done, (void *)(intptr_t)i, USBD_TIME_INFINITY);
+    if (r != EOK) { fprintf(stderr, "usbcam: usbd_io: %s\n", strerror(r)); stop = 1; }
+}
+
+int main(int argc, char **argv)
+{
+    int dump = 0, want_frame = -1, c, timeout = 10;
+    while ((c = getopt(argc, argv, "dVv:p:f:s:n:o:t:")) != -1) {
+        switch (c) {
+        case 'd': dump = 1; break;
+        case 'V': verbose++; break;
+        case 'v': vid = strtoul(optarg, NULL, 16); break;
+        case 'p': pid = strtoul(optarg, NULL, 16); break;
+        case 'f': want_frame = atoi(optarg); break;
+        case 's': skip = atoi(optarg); break;
+        case 'n': want = atoi(optarg); if (want < 1) want = 1; break;
+        case 'o': out = optarg; break;
+        case 't': timeout = atoi(optarg); break;
+        default: fprintf(stderr, "usage: usbcam -d | [-f FRAME] [-s SKIP] [-n COUNT] -o FILE.jpg\n"); return 1;
+        }
+    }
+    if (!dump && !out) { fprintf(stderr, "usbcam: give -d or -o FILE\n"); return 1; }
+    signal(SIGINT, on_sig); signal(SIGTERM, on_sig);
+    signal(SIGALRM, on_alarm);
+    alarm(timeout + 5);                       /* watchdog: never hang the caller */
+
+    /* match by USB class 14 (video) when no VID/PID is given */
+    usbd_device_ident_t ident = { vid, pid, USBD_CONNECT_WILDCARD, USBD_CONNECT_WILDCARD, USBD_CONNECT_WILDCARD };
+    usbd_funcs_t funcs = { _USBDI_NFUNCS, insertion, removal, NULL };
+    usbd_connect_parm_t parm;
+    memset(&parm, 0, sizeof parm);
+    parm.vusb = USB_VERSION; parm.vusbd = USBD_VERSION;
+    parm.ident = &ident; parm.funcs = &funcs; parm.connect_wait = USBD_CONNECT_WAIT;
+    parm.argc = argc; parm.argv = argv;
+    parm.evtbufsz = 4096; parm.evtprio = 21;
+    stage = "connect";
+    int r = usbd_connect(&parm, &conn);
+    if (r != EOK) { fprintf(stderr, "usbcam: usbd_connect: %s\n", strerror(r)); return 1; }
+
+    stage = "wait for camera";
+    struct timespec to; clock_gettime(CLOCK_REALTIME, &to); to.tv_sec += 5;
+    pthread_mutex_lock(&mtx);
+    while (!have_dev && pthread_cond_timedwait(&cv, &mtx, &to) != ETIMEDOUT) {}
+    pthread_mutex_unlock(&mtx);
+    if (!have_dev) { fprintf(stderr, "usbcam: no camera found\n"); usbd_disconnect(conn); return 2; }
+    stage = "attach";
+    r = usbd_attach(conn, &inst, 0, &dev);
+    if (r != EOK) {
+        fprintf(stderr, "usbcam: usbd_attach: %s%s\n", strerror(r), r == EBUSY ? " (is the QNX 'sensor' service holding the camera? slay sensor)" : "");
+        usbd_disconnect(conn); return 2;
+    }
+    stage = "read descriptors";
+    if (read_config()) {
+        fprintf(stderr, "usbcam: device busy (an earlier run was killed?) - resetting it\n");
+        usbd_reset_device(dev); sleep(1);
+        if (read_config()) { usbd_detach(dev); usbd_disconnect(conn); return 2; }
+    }
+    parse_config(dump);
+    if (dump) {
+        printf("UVC %x.%02x, control iface %d, streaming iface %d\n", bcd_uvc >> 8, bcd_uvc & 0xff, vc_if, vs_if);
+        usbd_detach(dev); usbd_disconnect(conn); return 0;
+    }
+    if (vs_if < 0 || mjpeg_fmt < 0 || !nframes || !nsalts) {
+        fprintf(stderr, "usbcam: no MJPEG video stream on this device\n"); usbd_detach(dev); usbd_disconnect(conn); return 2;
+    }
+    frame_t *fr = NULL;
+    for (int i = 0; i < nframes; i++) {
+        if (want_frame >= 0 ? frames[i].idx == want_frame : (frames[i].w == 640 && frames[i].h == 480)) fr = &frames[i];
+    }
+    if (!fr) fr = &frames[0];
+
+    if (inst.iface != (uint32_t)vs_if) {        /* attach owns one interface: take the streaming one */
+        usbd_detach(dev);
+        inst.iface = vs_if; inst.alternate = 0;
+        r = usbd_attach(conn, &inst, 0, &dev);
+        if (r != EOK) { fprintf(stderr, "usbcam: attach iface %d: %s\n", vs_if, strerror(r)); return 2; }
+    }
+    struct usbd_desc_node *node;
+    usbd_device_descriptor_t *dd = usbd_device_descriptor(dev, &node);
+    if (!dd || usbd_open_pipe(dev, (usbd_descriptors_t *)dd, &ctrl) != EOK) { fprintf(stderr, "usbcam: no control pipe\n"); return 2; }
+
+    stage = "probe/commit";
+    /* PROBE / COMMIT: MJPEG, chosen size, its default frame rate */
+    int plen = bcd_uvc >= 0x0110 ? 34 : 26;
+    uint8_t pr[48]; memset(pr, 0, sizeof pr);
+    pr[0] = 1;                                 /* bmHint: keep dwFrameInterval */
+    pr[2] = mjpeg_fmt; pr[3] = fr->idx;
+    memcpy(pr + 4, &fr->interval, 4);
+    if ((r = vs_req(0, 0x01, 0x01, pr, plen)) != EOK) fprintf(stderr, "usbcam: probe set: %s\n", strerror(r));
+    if ((r = vs_req(1, 0x81, 0x01, pr, plen)) != EOK) fprintf(stderr, "usbcam: probe get: %s\n", strerror(r));
+    uint32_t maxframe = pr[18] | pr[19] << 8 | pr[20] << 16 | (uint32_t)pr[21] << 24;
+    uint32_t maxpay = pr[22] | pr[23] << 8 | pr[24] << 16 | (uint32_t)pr[25] << 24;
+    if ((r = vs_req(0, 0x01, 0x02, pr, plen)) != EOK) fprintf(stderr, "usbcam: commit: %s\n", strerror(r));
+    if (verbose) fprintf(stderr, "usbcam: %dx%d MJPEG, max frame %u, max payload %u\n", fr->w, fr->h, maxframe, maxpay);
+
+    /* smallest alternate that carries the payload */
+    salt_t *sa = NULL;
+    for (int i = 0; i < nsalts; i++)
+        if ((uint32_t)salts[i].maxp >= maxpay && (!sa || salts[i].maxp < sa->maxp)) sa = &salts[i];
+    if (!sa) for (int i = 0; i < nsalts; i++) if (!sa || salts[i].maxp > sa->maxp) sa = &salts[i];
+    maxp = sa->maxp;
+    if ((r = usbd_select_interface(dev, vs_if, sa->alt)) != EOK) { fprintf(stderr, "usbcam: select alt %d: %s\n", sa->alt, strerror(r)); return 2; }
+    struct usbd_desc_node *ifn, *epn;
+    if (!usbd_interface_descriptor(dev, 1, vs_if, sa->alt, &ifn)) { fprintf(stderr, "usbcam: no interface descriptor\n"); return 2; }
+    usbd_descriptors_t *epd = NULL;
+    for (int k = 0; k < 8; k++) {           /* QNX lists endpoint 0 first: match by address */
+        usbd_descriptors_t *d = usbd_parse_descriptors(dev, ifn, USB_DESC_ENDPOINT, k, &epn);
+        if (!d) break;
+        if (d->endpoint.bEndpointAddress == sa->ep) { epd = d; break; }
+    }
+    if (!epd || usbd_open_pipe(dev, epd, &iso) != EOK) { fprintf(stderr, "usbcam: open iso pipe failed\n"); return 2; }
+    if (verbose) fprintf(stderr, "usbcam: alt %d ep 0x%02x maxp %d\n", sa->alt, sa->ep, maxp);
+
+    for (int i = 0; i < NURB; i++) {
+        slots[i].urb = usbd_alloc_urb(NULL);
+        slots[i].buf = usbd_alloc(NPK * maxp);
+        usbd_alloc_isochronous_frame_list(NPK, &slots[i].fl);
+        if (!slots[i].urb || !slots[i].buf || !slots[i].fl) { fprintf(stderr, "usbcam: out of memory\n"); return 1; }
+    }
+    stage = "streaming";
+    for (int i = 0; i < NURB; i++) submit(i);
+
+    time_t t0 = time(NULL);
+    pthread_mutex_lock(&mtx);
+    while (!stop && time(NULL) - t0 < timeout) {
+        struct timespec w; clock_gettime(CLOCK_REALTIME, &w); w.tv_sec += 1;
+        pthread_cond_timedwait(&cv, &mtx, &w);
+        if (verbose > 1) fprintf(stderr, "usbcam: packets ok %ld bad %ld frames %ld\n", pk_ok, pk_bad, frames_seen);
+    }
+    pthread_mutex_unlock(&mtx);
+    stop = 1;
+    stage = "close";
+    usbd_abort_pipe(iso);
+    usleep(50000);
+    usbd_close_pipe(iso);
+    usbd_select_interface(dev, vs_if, 0);
+    usbd_close_pipe(ctrl);
+    usbd_detach(dev);
+    usbd_disconnect(conn);
+    if (got < want) { fprintf(stderr, "usbcam: got %d of %d frames (packets ok %ld bad %ld, frames %ld)\n", got, want, pk_ok, pk_bad, frames_seen); return 3; }
+    return 0;
+}
