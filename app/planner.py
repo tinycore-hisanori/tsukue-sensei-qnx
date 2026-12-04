@@ -47,6 +47,9 @@ def rule_plan(profile, cur):
     for subj, units in cur["school"].items():
         i = min(len(units) - 1, m * len(units) // 12)
         item = {"subject": subj, "school_unit": units[i], "review_unit": units[i - 1] if i else ""}
+        pin = cfg("PIN_UNITS", {}).get(subj)     # e.g. units with hand-made slide decks
+        if pin:
+            item["school_unit"] = pin
         if goal in ("exam", "both") and subj in cur.get("exam", {}):
             ex = cur["exam"][subj]
             item["exam_unit"] = ex[min(len(ex) - 1, m * len(ex) // 12)]

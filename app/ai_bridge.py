@@ -215,17 +215,35 @@ def parse_deck(text):
             sl["art"] = clean_svg(sl["art"])
     return deck
 
+DECK_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "decks")
+
+def ready_deck(subject, topic):
+    """Hand-made decks in app/decks/*.json (with "subject" and "topic"): no API call, checked content."""
+    try:
+        names = sorted(n for n in os.listdir(DECK_DIR) if n.endswith(".json"))
+    except OSError:
+        return None
+    for n in names:
+        try:
+            d = json.load(open(os.path.join(DECK_DIR, n)))
+        except (OSError, ValueError):
+            continue
+        t = d.get("topic", "")
+        if d.get("subject") == subject and t and (t == topic or t in topic or topic in t):
+            return d
+    return None
+
 def make_slides(subject, topic):
     prompt = (f"科目: {subject}、単元: {topic}。この子の好きなもの: {'、'.join(INTERESTS)}。"
               "小学生向けのスライドを作ってください。")
-    deck, provider = None, "mock"
-    for name, fn in (("cloud", ask_cloud_sys), ("local", ask_local_sys)):
+    deck, provider = ready_deck(subject, topic), "ready"
+    for name, fn in () if deck else (("cloud", ask_cloud_sys), ("local", ask_local_sys)):
         try:
             deck = parse_deck(fn(prompt, SLIDE_SYS, 8000)); provider = name; break
         except Exception as e:            # bad JSON or network: fall through
             event("ai", "ai_provider_fail", provider=name, error=("slides: " + str(e))[:120])
     if not deck:
-        deck = mock_deck(subject, topic)
+        deck, provider = mock_deck(subject, topic), "mock"
     deck.update(subject=subject, topic=topic, provider=provider, t=time.time())
     tmp = SLIDES_FILE + ".tmp"
     os.makedirs(os.path.dirname(SLIDES_FILE), exist_ok=True)

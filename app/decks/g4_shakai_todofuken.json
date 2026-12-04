@@ -1,0 +1,101 @@
+{
+ "subject": "社会",
+ "topic": "都道府県の名前と位置",
+ "title": "社会「都道府県の名前と位置」",
+ "slides": [
+  {
+   "type": "question",
+   "text": "日本には、都道府県がいくつあるかな？",
+   "art": "<svg viewBox=\"0 0 320 240\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"0\" y=\"0\" width=\"320\" height=\"240\" fill=\"#e8f4fd\" rx=\"12\"/><polygon points=\"200,38 248,41 258,62 232,80 208,75 197,57\" fill=\"#9cc3f0\" stroke=\"#fff\" stroke-width=\"2\"/><polygon points=\"200,86 224,86 227,132 205,136 197,110\" fill=\"#7cc46b\" stroke=\"#fff\" stroke-width=\"2\"/><polygon points=\"200,139 226,137 229,160 203,163\" fill=\"#ffd166\" stroke=\"#fff\" stroke-width=\"2\"/><polygon points=\"149,129 197,116 200,161 170,171 152,158\" fill=\"#f4a261\" stroke=\"#fff\" stroke-width=\"2\"/><polygon points=\"125,150 150,150 157,179 131,187 120,168\" fill=\"#e76f51\" stroke=\"#fff\" stroke-width=\"2\"/><polygon points=\"64,142 120,142 122,163 69,164\" fill=\"#b39ddb\" stroke=\"#fff\" stroke-width=\"2\"/><polygon points=\"80,174 120,172 118,188 83,190\" fill=\"#80cbc4\" stroke=\"#fff\" stroke-width=\"2\"/><polygon points=\"32,166 62,164 67,201 40,211 29,190\" fill=\"#f48fb1\" stroke=\"#fff\" stroke-width=\"2\"/><text x=\"70\" y=\"70\" font-size=\"60\" font-family=\"sans-serif\" fill=\"#3a7be0\" font-weight=\"bold\">?</text></svg>",
+   "say": "日本には、都道府県がいくつあると思う？ 10こ？ 30こ？ 予想してから次を見てね。"
+  },
+  {
+   "type": "points",
+   "title": "47都道府県",
+   "items": [
+    "全部で47こ（1都・1道・2府・43県）",
+    "都＝東京都　道＝北海道",
+    "府＝大阪府・京都府",
+    "それ以外の43こが「県」"
+   ],
+   "art": "<svg viewBox=\"0 0 320 240\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"0\" y=\"0\" width=\"320\" height=\"240\" fill=\"#e8f4fd\" rx=\"12\"/><polygon points=\"200,38 248,41 258,62 232,80 208,75 197,57\" fill=\"#9cc3f0\" stroke=\"#fff\" stroke-width=\"2\"/><polygon points=\"200,86 224,86 227,132 205,136 197,110\" fill=\"#7cc46b\" stroke=\"#fff\" stroke-width=\"2\"/><polygon points=\"200,139 226,137 229,160 203,163\" fill=\"#ffd166\" stroke=\"#fff\" stroke-width=\"2\"/><polygon points=\"149,129 197,116 200,161 170,171 152,158\" fill=\"#f4a261\" stroke=\"#fff\" stroke-width=\"2\"/><polygon points=\"125,150 150,150 157,179 131,187 120,168\" fill=\"#e76f51\" stroke=\"#fff\" stroke-width=\"2\"/><polygon points=\"64,142 120,142 122,163 69,164\" fill=\"#b39ddb\" stroke=\"#fff\" stroke-width=\"2\"/><polygon points=\"80,174 120,172 118,188 83,190\" fill=\"#80cbc4\" stroke=\"#fff\" stroke-width=\"2\"/><polygon points=\"32,166 62,164 67,201 40,211 29,190\" fill=\"#f48fb1\" stroke=\"#fff\" stroke-width=\"2\"/><text x=\"40\" y=\"70\" font-size=\"56\" font-family=\"sans-serif\" fill=\"#3a7be0\" font-weight=\"bold\">47</text></svg>",
+   "say": "日本の都道府県は47こ。都は東京都、道は北海道、府は大阪府と京都府。のこりの43こが県だよ。"
+  },
+  {
+   "type": "diagram",
+   "title": "日本は8つの地方に分かれる",
+   "svg": "<svg viewBox=\"0 0 400 240\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"0\" y=\"0\" width=\"400\" height=\"240\" fill=\"#e8f4fd\" rx=\"12\"/><polygon points=\"300,10 360,14 372,40 340,62 310,56 296,34\" fill=\"#9cc3f0\" stroke=\"#fff\" stroke-width=\"3\"/><polygon points=\"300,70 330,70 334,128 306,132 296,100\" fill=\"#7cc46b\" stroke=\"#fff\" stroke-width=\"3\"/><polygon points=\"300,136 332,134 336,162 304,166\" fill=\"#ffd166\" stroke=\"#fff\" stroke-width=\"3\"/><polygon points=\"236,124 296,108 300,164 262,176 240,160\" fill=\"#f4a261\" stroke=\"#fff\" stroke-width=\"3\"/><polygon points=\"206,150 238,150 246,186 214,196 200,172\" fill=\"#e76f51\" stroke=\"#fff\" stroke-width=\"3\"/><polygon points=\"130,140 200,140 202,166 136,168\" fill=\"#b39ddb\" stroke=\"#fff\" stroke-width=\"3\"/><polygon points=\"150,180 200,178 198,198 154,200\" fill=\"#80cbc4\" stroke=\"#fff\" stroke-width=\"3\"/><polygon points=\"90,170 128,168 134,214 100,226 86,200\" fill=\"#f48fb1\" stroke=\"#fff\" stroke-width=\"3\"/><text x=\"334\" y=\"40\" font-size=\"13\" text-anchor=\"middle\" font-family=\"sans-serif\" fill=\"#222\" font-weight=\"bold\">北海道</text><text x=\"316\" y=\"104\" font-size=\"13\" text-anchor=\"middle\" font-family=\"sans-serif\" fill=\"#222\" font-weight=\"bold\">東北</text><text x=\"318\" y=\"154\" font-size=\"13\" text-anchor=\"middle\" font-family=\"sans-serif\" fill=\"#222\" font-weight=\"bold\">関東</text><text x=\"268\" y=\"146\" font-size=\"13\" text-anchor=\"middle\" font-family=\"sans-serif\" fill=\"#222\" font-weight=\"bold\">中部</text><text x=\"222\" y=\"176\" font-size=\"13\" text-anchor=\"middle\" font-family=\"sans-serif\" fill=\"#222\" font-weight=\"bold\">近畿</text><text x=\"166\" y=\"158\" font-size=\"13\" text-anchor=\"middle\" font-family=\"sans-serif\" fill=\"#222\" font-weight=\"bold\">中国</text><text x=\"176\" y=\"194\" font-size=\"13\" text-anchor=\"middle\" font-family=\"sans-serif\" fill=\"#222\" font-weight=\"bold\">四国</text><text x=\"110\" y=\"200\" font-size=\"13\" text-anchor=\"middle\" font-family=\"sans-serif\" fill=\"#222\" font-weight=\"bold\">九州</text><text x=\"20\" y=\"40\" font-size=\"20\" font-family=\"sans-serif\" fill=\"#2e7d5b\" font-weight=\"bold\">8つの地方</text><text x=\"20\" y=\"66\" font-size=\"15\" font-family=\"sans-serif\" fill=\"#555\">47都道府県は</text><text x=\"20\" y=\"86\" font-size=\"15\" font-family=\"sans-serif\" fill=\"#555\">このどれかに入る</text></svg>",
+   "say": "47の都道府県は、北海道、東北、関東、中部、近畿、中国、四国、九州の8つの地方に分けられるよ。ぼくらの東京都は関東地方だね。"
+  },
+  {
+   "type": "analogy",
+   "title": "ゲームのマップでたとえると",
+   "left": "日本地図",
+   "right": "ゲームのマップ",
+   "pairs": [
+    [
+     "地方（8つ）",
+     "エリア・ワールド"
+    ],
+    [
+     "都道府県（47）",
+     "ステージ"
+    ],
+    [
+     "県庁所在地",
+     "ステージの拠点の町"
+    ],
+    [
+     "新幹線",
+     "ファストトラベル"
+    ]
+   ],
+   "art": "<svg viewBox=\"0 0 320 240\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"10\" y=\"10\" width=\"300\" height=\"220\" rx=\"16\" fill=\"#e8f4fd\"/><rect x=\"30\" y=\"30\" width=\"120\" height=\"80\" rx=\"12\" fill=\"#7cc46b\"/><rect x=\"170\" y=\"30\" width=\"120\" height=\"80\" rx=\"12\" fill=\"#ffd166\"/><rect x=\"30\" y=\"130\" width=\"120\" height=\"80\" rx=\"12\" fill=\"#f4a261\"/><rect x=\"170\" y=\"130\" width=\"120\" height=\"80\" rx=\"12\" fill=\"#b39ddb\"/><circle cx=\"70\" cy=\"70\" r=\"9\" fill=\"#fff\" stroke=\"#333\" stroke-width=\"3\"/><circle cx=\"110\" cy=\"60\" r=\"9\" fill=\"#fff\" stroke=\"#333\" stroke-width=\"3\"/><circle cx=\"210\" cy=\"80\" r=\"9\" fill=\"#fff\" stroke=\"#333\" stroke-width=\"3\"/><circle cx=\"250\" cy=\"55\" r=\"9\" fill=\"#fff\" stroke=\"#333\" stroke-width=\"3\"/><circle cx=\"60\" cy=\"170\" r=\"9\" fill=\"#fff\" stroke=\"#333\" stroke-width=\"3\"/><circle cx=\"120\" cy=\"180\" r=\"9\" fill=\"#fff\" stroke=\"#333\" stroke-width=\"3\"/><circle cx=\"220\" cy=\"160\" r=\"9\" fill=\"#fff\" stroke=\"#333\" stroke-width=\"3\"/><circle cx=\"260\" cy=\"190\" r=\"9\" fill=\"#fff\" stroke=\"#333\" stroke-width=\"3\"/><path d=\"M110 60 L210 80 L220 160 L120 180 L60 170\" fill=\"none\" stroke=\"#c0392b\" stroke-width=\"4\" stroke-dasharray=\"8 6\"/><path d=\"M240 40 l8 16 l18 2 l-13 12 l4 18 l-17 -9 l-17 9 l4 -18 l-13 -12 l18 -2z\" fill=\"#e0703a\"/></svg>",
+   "say": "日本地図をゲームのマップにたとえると、地方はワールド、都道府県はステージ、県庁所在地は拠点の町。新幹線はファストトラベルだね。"
+  },
+  {
+   "type": "diagram",
+   "title": "東海道新幹線で東京から新大阪へ",
+   "svg": "<svg viewBox=\"0 0 400 240\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"0\" y=\"0\" width=\"400\" height=\"240\" rx=\"12\" fill=\"#e8f4fd\"/><path d=\"M28 150 L372 150\" stroke=\"#1f5fbf\" stroke-width=\"8\" stroke-linecap=\"round\"/><g transform=\"translate(370 0) scale(-1 1)\"><g transform=\"translate(20 22) scale(0.5)\"><path d=\"M0 50 L0 20 Q0 6 14 6 L140 6 Q200 10 230 50 Z\" fill=\"#fff\" stroke=\"#444\" stroke-width=\"3\"/><path d=\"M0 36 L222 36 L230 50 L0 50 Z\" fill=\"#1f5fbf\"/><path d=\"M168 12 Q196 18 214 34 L168 34 Z\" fill=\"#334\"/><rect x=\"16\" y=\"14\" width=\"18\" height=\"12\" rx=\"2\" fill=\"#9cc3f0\"/><rect x=\"44\" y=\"14\" width=\"18\" height=\"12\" rx=\"2\" fill=\"#9cc3f0\"/><rect x=\"72\" y=\"14\" width=\"18\" height=\"12\" rx=\"2\" fill=\"#9cc3f0\"/><rect x=\"100\" y=\"14\" width=\"18\" height=\"12\" rx=\"2\" fill=\"#9cc3f0\"/><rect x=\"128\" y=\"14\" width=\"18\" height=\"12\" rx=\"2\" fill=\"#9cc3f0\"/><circle cx=\"40\" cy=\"54\" r=\"8\" fill=\"#444\"/><circle cx=\"180\" cy=\"54\" r=\"8\" fill=\"#444\"/></g></g><text x=\"20\" y=\"40\" font-size=\"14\" font-family=\"sans-serif\" fill=\"#555\">← 西（大阪）</text><text x=\"380\" y=\"80\" font-size=\"14\" text-anchor=\"end\" font-family=\"sans-serif\" fill=\"#555\">東（東京）→</text><circle cx=\"372\" cy=\"150\" r=\"9\" fill=\"#fff\" stroke=\"#1f5fbf\" stroke-width=\"4\"/><text x=\"372\" y=\"128\" font-size=\"13\" text-anchor=\"middle\" font-family=\"sans-serif\" fill=\"#1f5fbf\" font-weight=\"bold\">東京</text><rect x=\"348\" y=\"170\" width=\"48\" height=\"22\" rx=\"6\" fill=\"#ffd166\"/><text x=\"372\" y=\"186\" font-size=\"11\" text-anchor=\"middle\" font-family=\"sans-serif\" fill=\"#222\">東京都</text><circle cx=\"323\" cy=\"150\" r=\"9\" fill=\"#fff\" stroke=\"#1f5fbf\" stroke-width=\"4\"/><text x=\"323\" y=\"118\" font-size=\"13\" text-anchor=\"middle\" font-family=\"sans-serif\" fill=\"#1f5fbf\" font-weight=\"bold\">新横浜</text><rect x=\"299\" y=\"198\" width=\"48\" height=\"22\" rx=\"6\" fill=\"#ffd166\"/><text x=\"323\" y=\"214\" font-size=\"11\" text-anchor=\"middle\" font-family=\"sans-serif\" fill=\"#222\">神奈川県</text><circle cx=\"274\" cy=\"150\" r=\"9\" fill=\"#fff\" stroke=\"#1f5fbf\" stroke-width=\"4\"/><text x=\"274\" y=\"128\" font-size=\"13\" text-anchor=\"middle\" font-family=\"sans-serif\" fill=\"#1f5fbf\" font-weight=\"bold\">静岡</text><rect x=\"250\" y=\"170\" width=\"48\" height=\"22\" rx=\"6\" fill=\"#f4a261\"/><text x=\"274\" y=\"186\" font-size=\"11\" text-anchor=\"middle\" font-family=\"sans-serif\" fill=\"#222\">静岡県</text><circle cx=\"225\" cy=\"150\" r=\"9\" fill=\"#fff\" stroke=\"#1f5fbf\" stroke-width=\"4\"/><text x=\"225\" y=\"118\" font-size=\"13\" text-anchor=\"middle\" font-family=\"sans-serif\" fill=\"#1f5fbf\" font-weight=\"bold\">名古屋</text><rect x=\"201\" y=\"198\" width=\"48\" height=\"22\" rx=\"6\" fill=\"#f4a261\"/><text x=\"225\" y=\"214\" font-size=\"11\" text-anchor=\"middle\" font-family=\"sans-serif\" fill=\"#222\">愛知県</text><circle cx=\"176\" cy=\"150\" r=\"9\" fill=\"#fff\" stroke=\"#1f5fbf\" stroke-width=\"4\"/><text x=\"176\" y=\"128\" font-size=\"13\" text-anchor=\"middle\" font-family=\"sans-serif\" fill=\"#1f5fbf\" font-weight=\"bold\">岐阜羽島</text><rect x=\"152\" y=\"170\" width=\"48\" height=\"22\" rx=\"6\" fill=\"#f4a261\"/><text x=\"176\" y=\"186\" font-size=\"11\" text-anchor=\"middle\" font-family=\"sans-serif\" fill=\"#222\">岐阜県</text><circle cx=\"126\" cy=\"150\" r=\"9\" fill=\"#fff\" stroke=\"#1f5fbf\" stroke-width=\"4\"/><text x=\"126\" y=\"118\" font-size=\"13\" text-anchor=\"middle\" font-family=\"sans-serif\" fill=\"#1f5fbf\" font-weight=\"bold\">米原</text><rect x=\"102\" y=\"198\" width=\"48\" height=\"22\" rx=\"6\" fill=\"#e76f51\"/><text x=\"126\" y=\"214\" font-size=\"11\" text-anchor=\"middle\" font-family=\"sans-serif\" fill=\"#222\">滋賀県</text><circle cx=\"77\" cy=\"150\" r=\"9\" fill=\"#fff\" stroke=\"#1f5fbf\" stroke-width=\"4\"/><text x=\"77\" y=\"128\" font-size=\"13\" text-anchor=\"middle\" font-family=\"sans-serif\" fill=\"#1f5fbf\" font-weight=\"bold\">京都</text><rect x=\"53\" y=\"170\" width=\"48\" height=\"22\" rx=\"6\" fill=\"#e76f51\"/><text x=\"77\" y=\"186\" font-size=\"11\" text-anchor=\"middle\" font-family=\"sans-serif\" fill=\"#222\">京都府</text><circle cx=\"28\" cy=\"150\" r=\"9\" fill=\"#fff\" stroke=\"#1f5fbf\" stroke-width=\"4\"/><text x=\"28\" y=\"118\" font-size=\"13\" text-anchor=\"middle\" font-family=\"sans-serif\" fill=\"#1f5fbf\" font-weight=\"bold\">新大阪</text><rect x=\"4\" y=\"198\" width=\"48\" height=\"22\" rx=\"6\" fill=\"#e76f51\"/><text x=\"28\" y=\"214\" font-size=\"11\" text-anchor=\"middle\" font-family=\"sans-serif\" fill=\"#222\">大阪府</text></svg>",
+   "say": "東海道新幹線で東京から新大阪まで行くと、8つの都府県を通るよ。駅の名前と県の名前をセットで覚えると、位置もわかるんだ。"
+  },
+  {
+   "type": "points",
+   "title": "海に面していない県は8つ",
+   "items": [
+    "栃木・群馬・埼玉（関東）",
+    "山梨・長野・岐阜（中部）",
+    "滋賀・奈良（近畿）",
+    "地図で「海なし県」をさがそう"
+   ],
+   "art": "<svg viewBox=\"0 0 320 240\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"0\" y=\"0\" width=\"320\" height=\"240\" fill=\"#9cc3f0\" rx=\"12\"/><path d=\"M30 200 Q60 60 180 40 Q290 30 290 120 Q280 210 160 214 Q80 220 30 200z\" fill=\"#c8e6a0\"/><path d=\"M110 160 Q130 100 190 100 Q230 110 220 150 Q200 180 150 180z\" fill=\"#ffd166\" stroke=\"#e0703a\" stroke-width=\"4\"/><text x=\"168\" y=\"148\" font-size=\"22\" text-anchor=\"middle\" font-family=\"sans-serif\" fill=\"#333\" font-weight=\"bold\">海なし</text><text x=\"60\" y=\"40\" font-size=\"22\" font-family=\"sans-serif\" fill=\"#1f5fbf\">うみ</text></svg>",
+   "say": "海に面していない県は8つだけ。関東の栃木、群馬、埼玉。中部の山梨、長野、岐阜。近畿の滋賀と奈良。地図でさがしてみよう。"
+  },
+  {
+   "type": "quiz",
+   "q": "東海道新幹線で東京から新大阪まで行くとき、通らない県はどれ？",
+   "choices": [
+    "神奈川県",
+    "長野県",
+    "滋賀県"
+   ],
+   "answer": 1,
+   "explain": "長野県は通らないよ。長野へは北陸新幹線で行くんだ。",
+   "art": "<svg viewBox=\"0 0 320 240\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"0\" y=\"182\" width=\"320\" height=\"8\" fill=\"#8d6e63\"/><g transform=\"translate(30 120) scale(1.15)\"><path d=\"M0 50 L0 20 Q0 6 14 6 L140 6 Q200 10 230 50 Z\" fill=\"#fff\" stroke=\"#444\" stroke-width=\"3\"/><path d=\"M0 36 L222 36 L230 50 L0 50 Z\" fill=\"#1f5fbf\"/><path d=\"M168 12 Q196 18 214 34 L168 34 Z\" fill=\"#334\"/><rect x=\"16\" y=\"14\" width=\"18\" height=\"12\" rx=\"2\" fill=\"#9cc3f0\"/><rect x=\"44\" y=\"14\" width=\"18\" height=\"12\" rx=\"2\" fill=\"#9cc3f0\"/><rect x=\"72\" y=\"14\" width=\"18\" height=\"12\" rx=\"2\" fill=\"#9cc3f0\"/><rect x=\"100\" y=\"14\" width=\"18\" height=\"12\" rx=\"2\" fill=\"#9cc3f0\"/><rect x=\"128\" y=\"14\" width=\"18\" height=\"12\" rx=\"2\" fill=\"#9cc3f0\"/><circle cx=\"40\" cy=\"54\" r=\"8\" fill=\"#444\"/><circle cx=\"180\" cy=\"54\" r=\"8\" fill=\"#444\"/></g><circle cx=\"255\" cy=\"55\" r=\"28\" fill=\"#ffd166\"/><path d=\"M40 110 L280 110\" stroke=\"#ccc\" stroke-width=\"3\" stroke-dasharray=\"10 8\"/></svg>",
+   "say": "クイズだよ。東海道新幹線で東京から新大阪まで行くとき、通らない県はどれ？ 神奈川県、長野県、滋賀県。"
+  },
+  {
+   "type": "note",
+   "title": "ノートにこう書こう",
+   "lines": [
+    "日付と『都道府県の名前と位置』を見出しに",
+    "・47都道府県＝1都1道2府43県",
+    "・8つの地方の名前",
+    "・東海道新幹線の駅と県を順番に",
+    "・白地図に海なし県をぬる"
+   ],
+   "art": "<svg viewBox=\"0 0 320 240\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"50\" y=\"20\" width=\"190\" height=\"200\" rx=\"10\" fill=\"#fff\" stroke=\"#3a7be0\" stroke-width=\"5\"/><path d=\"M70 70 H220 M70 105 H220 M70 140 H220 M70 175 H220\" stroke=\"#9cc3f0\" stroke-width=\"4\"/><rect x=\"70\" y=\"35\" width=\"90\" height=\"20\" rx=\"4\" fill=\"#ffd166\"/><g transform=\"rotate(35 250 150)\"><rect x=\"235\" y=\"60\" width=\"26\" height=\"140\" fill=\"#2e7d5b\"/><path d=\"M235 200 L248 228 L261 200z\" fill=\"#f4d19b\"/></g></svg>",
+   "say": "ノートには、47都道府県と8つの地方を書こう。東海道新幹線の駅と県を順番に書いて、白地図に海なし県をぬってみてね。"
+  }
+ ]
+}
