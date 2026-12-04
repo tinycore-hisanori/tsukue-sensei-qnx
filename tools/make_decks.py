@@ -44,6 +44,105 @@ ART_NOTE = svg(320, 240, '<rect x="50" y="20" width="190" height="200" rx="10" f
     '<g transform="rotate(35 250 150)"><rect x="235" y="60" width="26" height="140" fill="#2e7d5b"/>'
     '<path d="M235 200 L248 228 L261 200z" fill="#f4d19b"/></g>')
 
+
+REG = [  # name, color, polygon points (viewBox 400x240)
+  ("北海道", "#9cc3f0", "300,10 360,14 372,40 340,62 310,56 296,34"),
+  ("東北",   "#7cc46b", "300,70 330,70 334,128 306,132 296,100"),
+  ("関東",   "#ffd166", "300,136 332,134 336,162 304,166"),
+  ("中部",   "#f4a261", "236,124 296,108 300,164 262,176 240,160"),
+  ("近畿",   "#e76f51", "206,150 238,150 246,186 214,196 200,172"),
+  ("中国",   "#b39ddb", "130,140 200,140 202,166 136,168"),
+  ("四国",   "#80cbc4", "150,180 200,178 198,198 154,200"),
+  ("九州",   "#f48fb1", "90,170 128,168 134,214 100,226 86,200"),
+]
+LBL = {"北海道": (334, 40), "東北": (316, 104), "関東": (318, 154), "中部": (268, 146),
+       "近畿": (222, 176), "中国": (166, 158), "四国": (176, 194), "九州": (110, 200)}
+
+# ---------- note-taking: colour rules + sample pages ----------
+def pen(x, c, label):
+    return (f'<g transform="translate({x} 30)"><rect x="0" y="0" width="30" height="150" rx="8" fill="{c}"/>'
+            f'<rect x="0" y="0" width="30" height="34" rx="8" fill="#333" opacity="0.25"/>'
+            f'<path d="M3 150 L15 182 L27 150z" fill="#f4d19b"/><path d="M11 172 L15 182 L19 172z" fill="{c}"/>'
+            f'<text x="15" y="210" font-size="18" text-anchor="middle" {F} fill="#333" font-weight="bold">{label}</text></g>')
+PENS_ART = svg(320, 240, pen(30, "#333", "黒") + pen(100, "#d62828", "赤") + pen(170, "#1f5fbf", "青") +
+    '<g transform="translate(240 30)"><rect x="0" y="0" width="44" height="150" rx="10" fill="#ffe14d"/>'
+    '<path d="M4 150 L8 178 L36 178 L40 150z" fill="#ffe14d" stroke="#d4b000" stroke-width="2"/>'
+    f'<text x="22" y="210" font-size="16" text-anchor="middle" {F} fill="#333" font-weight="bold">黄</text></g>')
+
+def page(body, title):
+    """A notebook page (viewBox 400x260): ruled lines, date/title strip, right margin column."""
+    lines = "".join(f'<path d="M16 {y} H384" stroke="#dbe7f5" stroke-width="1"/>' for y in range(52, 256, 17))
+    return svg(400, 260, '<rect x="4" y="4" width="392" height="252" rx="8" fill="#fff" stroke="#9cc3f0" stroke-width="2"/>'
+        + lines + '<path d="M300 40 V250" stroke="#f4a6a6" stroke-width="1.5" stroke-dasharray="4 3"/>'
+        f'<text x="16" y="28" font-size="11" {F} fill="#555">12/5（土）</text>'
+        f'<text x="80" y="29" font-size="14" {F} fill="#222" font-weight="bold">{title}</text>'
+        '<path d="M80 33 H260" stroke="#222" stroke-width="1.2"/><path d="M80 36 H260" stroke="#222" stroke-width="1.2"/>'
+        f'<text x="342" y="28" font-size="10" text-anchor="middle" {F} fill="#d62828">← あとで書き足す</text>' + body)
+
+def T(x, y, t, c="#222", size=11, bold=False):
+    return f'<text x="{x}" y="{y}" font-size="{size}" {F} fill="{c}"{" font-weight=\"bold\"" if bold else ""}>{t}</text>'
+
+def HL(x, y, w):            # yellow highlighter stroke under/over text baseline y
+    return f'<rect x="{x}" y="{y-10}" width="{w}" height="13" fill="#ffe14d" opacity="0.75"/>'
+
+def TAG(x, y, t, c):        # small boxed heading like 問題 / 予想
+    return (f'<rect x="{x}" y="{y-11}" width="30" height="15" rx="3" fill="none" stroke="{c}" stroke-width="1.3"/>'
+            f'<text x="{x+15}" y="{y}" font-size="10" text-anchor="middle" {F} fill="{c}" font-weight="bold">{t}</text>')
+
+RIKA_PAGE = page(
+    TAG(16, 58, "問題", "#222") + T(52, 58, "電池の向きを変えると、モーターの回る向きは？") +
+    TAG(16, 79, "予想", "#1f5fbf") + T(52, 79, "逆に回ると思う。プラレールも電池で動くから。", "#1f5fbf") +
+    TAG(16, 100, "実験", "#222") +
+    '<rect x="56" y="90" width="64" height="40" rx="6" fill="none" stroke="#222" stroke-width="1.5"/>'
+    '<rect x="74" y="85" width="28" height="10" fill="#fff" stroke="#222" stroke-width="1.2"/>'
+    '<circle cx="88" cy="130" r="8" fill="#fff" stroke="#222" stroke-width="1.5"/>'
+    '<path d="M124 98 V118" stroke="#d62828" stroke-width="1.8"/><path d="M120 114 L124 120 L128 114" fill="none" stroke="#d62828" stroke-width="1.8"/>'
+    + T(136, 104, "電流の向きを矢印でかく", "#d62828", 10) +
+    TAG(16, 156, "結果", "#222") + T(52, 156, "ふつうの向き → 前に進む ／ 反対 → 後ろに進む") +
+    TAG(16, 184, "まとめ", "#d62828") +
+    '<rect x="50" y="170" width="242" height="38" rx="4" fill="none" stroke="#d62828" stroke-width="2"/>' +
+    HL(54, 186, 70) + T(56, 186, "電池の向き", "#d62828", 11, True) + T(124, 186, "を変えると、電流の向きが", "#d62828", 11, True) +
+    T(56, 202, "変わり、モーターも逆に回る。", "#d62828", 11, True) +
+    T(16, 236, "★直列＝速い　へい列＝長もち", "#222", 11, True) + '<path d="M16 240 H190" stroke="#222" stroke-width="1"/><path d="M16 243 H190" stroke="#222" stroke-width="1"/>' +
+    T(306, 60, "気づき", "#1f5fbf", 10, True) + T(306, 76, "電車がバック", "#1f5fbf", 10) + T(306, 90, "したのは電流が", "#1f5fbf", 10) +
+    T(306, 104, "逆だから！", "#1f5fbf", 10) + T(306, 136, "ぎもん", "#1f5fbf", 10, True) + T(306, 152, "本物の電車は", "#1f5fbf", 10) +
+    T(306, 166, "どうやって", "#1f5fbf", 10) + T(306, 180, "バックする？", "#1f5fbf", 10) +
+    T(306, 214, "（見直しで", "#888", 9) + T(306, 227, "　書き足す）", "#888", 9),
+    "電流のはたらき")
+
+def mini_japan(x, y, s, inland=False):
+    g = "".join(f'<polygon points="{p}" fill="{c}" stroke="#fff" stroke-width="2"/>' for _, c, p in REG)
+    if inland:
+        g += '<circle cx="312" cy="140" r="5" fill="none" stroke="#d62828" stroke-width="3"/><circle cx="270" cy="148" r="5" fill="none" stroke="#d62828" stroke-width="3"/><circle cx="218" cy="166" r="5" fill="none" stroke="#d62828" stroke-width="3"/>'
+    return f'<g transform="translate({x} {y}) scale({s})">{g}</g>'
+
+SHAKAI_PAGE = page(
+    TAG(16, 58, "めあて", "#222") + T(52, 58, "47都道府県の名前と位置をおぼえよう") +
+    '<rect x="14" y="68" width="150" height="104" rx="4" fill="#f5f9ff" stroke="#9cc3f0"/>' + mini_japan(-22, 66, 0.45, True) +
+    T(20, 82, "○＝海なし県（赤）", "#d62828", 9) +
+    '<rect x="172" y="68" width="122" height="34" rx="4" fill="none" stroke="#d62828" stroke-width="2"/>' +
+    T(178, 83, "47都道府県", "#d62828", 12, True) + T(178, 97, "1都 1道 2府 43県", "#d62828", 11, True) +
+    T(172, 120, "8つの地方", "#222", 11, True) + T(172, 135, "北海道・東北・関東・中部", "#222", 10) + T(172, 149, "近畿・中国・四国・九州", "#222", 10) +
+    T(16, 192, "東海道新幹線（東京→新大阪）", "#222", 11, True) +
+    T(16, 208, "東京都→神奈川→静岡→愛知→岐阜→滋賀→京都府→大阪府", "#222", 10) +
+    HL(14, 232, 74) + T(16, 232, "海なし県は8つ", "#222", 11, True) + T(92, 232, "栃木 群馬 埼玉 山梨 長野 岐阜 滋賀 奈良", "#222", 10) +
+    T(306, 60, "気づき", "#1f5fbf", 10, True) + T(306, 76, "東京都は", "#1f5fbf", 10) + T(306, 90, "関東地方！", "#1f5fbf", 10) +
+    T(306, 120, "長野へは", "#1f5fbf", 10) + T(306, 134, "北陸新幹線", "#1f5fbf", 10) +
+    T(306, 166, "ぎもん", "#1f5fbf", 10, True) + T(306, 182, "いちばん小さい", "#1f5fbf", 10) + T(306, 196, "県はどこ？", "#1f5fbf", 10) +
+    T(306, 226, "（見直しで", "#888", 9) + T(306, 239, "　書き足す）", "#888", 9),
+    "都道府県の名前と位置")
+
+COLOR_RULE = {"type": "points", "title": "ノートの色ルール（3色＋黄）", "items": [
+    "黒＝ふつうに書く（いちばん多い）", "赤＝いちばん大事（まとめ・答え）", "青＝自分の予想・気づき・ぎもん",
+    "黄の蛍光ペン＝おぼえにくい言葉", "色はふやさない・二重線もOK"],
+    "art": PENS_ART,
+    "say": "ノートの色はルールを決めよう。黒がふつう、赤がいちばん大事なところ、青は自分の考え。黄色の蛍光ペンは、おぼえにくい言葉だけにひくよ。"}
+TIPS = {"type": "points", "title": "見直しやすいノートのコツ", "items": [
+    "日付・単元名はいつも同じ場所", "右はしは気づき・ぎもん用",
+    "すき間をあけて書く", "家で5分見直して、赤や黄をたす"],
+    "art": ART_NOTE,
+    "say": "日付と単元名はいつも同じ場所に。右はしは気づきやぎもんを書くスペースにして、すき間をあけて書こう。家で5分見直して、大事なところに色をたすと覚えやすいよ。"}
+
 # ================= 理科「電流のはたらき」 =================
 rail = '<rect x="0" y="196" width="320" height="10" fill="#8d6e63"/>' + ''.join(
     f'<rect x="{x}" y="206" width="14" height="10" fill="#a1887f"/>' for x in range(6, 320, 30))
@@ -153,27 +252,14 @@ science = {"subject": "理科", "topic": "電流のはたらき", "title": "理�
    "explain": "直列つなぎは電流が大きくなるから、モーターが速く回るよ。",
    "art": race_art,
    "say": "クイズだよ。かん電池2こを直列つなぎにすると、モーターカーはどうなる？ 速く走る、同じ速さ、止まる。"},
-  {"type": "note", "title": "ノートにこう書こう", "lines": [
-      "日付と『電流のはたらき』を見出しに", "・回路は＋極→モーター→−極の「わ」",
-      "・電池の向きを変えると、電流もモーターも逆", "・直列＝速い　へい列＝同じ速さで長もち", "・回路の図をかいて、電流の向きに矢印"],
-   "art": ART_NOTE,
-   "say": "ノートには、回路の図をかいて、電流の向きに矢印をつけよう。直列は速い、へい列は長もち、もわすれずにね。"},
+  COLOR_RULE,
+  {"type": "diagram", "title": "ノートの見本", "svg": RIKA_PAGE,
+   "say": "見本はこんな感じ。問題、予想、実験、結果、まとめの順に書くよ。まとめは赤でかこんで、おぼえにくい言葉に黄色をひこう。右はしには青で気づきとぎもん。"},
+  TIPS,
 ]}
 
 # ================= 社会「都道府県の名前と位置」 =================
 # A very simplified Japan: blocks per region, placed roughly where they are.
-REG = [  # name, color, polygon points (viewBox 400x240)
-  ("北海道", "#9cc3f0", "300,10 360,14 372,40 340,62 310,56 296,34"),
-  ("東北",   "#7cc46b", "300,70 330,70 334,128 306,132 296,100"),
-  ("関東",   "#ffd166", "300,136 332,134 336,162 304,166"),
-  ("中部",   "#f4a261", "236,124 296,108 300,164 262,176 240,160"),
-  ("近畿",   "#e76f51", "206,150 238,150 246,186 214,196 200,172"),
-  ("中国",   "#b39ddb", "130,140 200,140 202,166 136,168"),
-  ("四国",   "#80cbc4", "150,180 200,178 198,198 154,200"),
-  ("九州",   "#f48fb1", "90,170 128,168 134,214 100,226 86,200"),
-]
-LBL = {"北海道": (334, 40), "東北": (316, 104), "関東": (318, 154), "中部": (268, 146),
-       "近畿": (222, 176), "中国": (166, 158), "四国": (176, 194), "九州": (110, 200)}
 map_svg = svg(400, 240, '<rect x="0" y="0" width="400" height="240" fill="#e8f4fd" rx="12"/>' + "".join(
     f'<polygon points="{p}" fill="{c}" stroke="#fff" stroke-width="3"/>' for _, c, p in REG) + "".join(
     f'<text x="{x}" y="{y}" font-size="13" text-anchor="middle" {F} fill="#222" font-weight="bold">{n}</text>'
@@ -253,11 +339,10 @@ social = {"subject": "社会", "topic": "都道府県の名前と位置", "title
    "explain": "長野県は通らないよ。長野へは北陸新幹線で行くんだ。",
    "art": shin_art,
    "say": "クイズだよ。東海道新幹線で東京から新大阪まで行くとき、通らない県はどれ？ 神奈川県、長野県、滋賀県。"},
-  {"type": "note", "title": "ノートにこう書こう", "lines": [
-      "日付と『都道府県の名前と位置』を見出しに", "・47都道府県＝1都1道2府43県", "・8つの地方の名前",
-      "・東海道新幹線の駅と県を順番に", "・白地図に海なし県をぬる"],
-   "art": ART_NOTE,
-   "say": "ノートには、47都道府県と8つの地方を書こう。東海道新幹線の駅と県を順番に書いて、白地図に海なし県をぬってみてね。"},
+  COLOR_RULE,
+  {"type": "diagram", "title": "ノートの見本", "svg": SHAKAI_PAGE,
+   "say": "見本はこんな感じ。めあてを書いて、日本地図をかいたり貼ったりして、海なし県を赤でかこもう。大事な数は赤の四角、おぼえにくいところは黄色だよ。"},
+  TIPS,
 ]}
 
 for d in (science, social):
