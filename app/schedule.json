@@ -1,0 +1,15 @@
+{
+  "break_minutes": 10,
+  "periods": [
+    {
+      "subject": "社会",
+      "topic": "鎌倉幕府",
+      "minutes": 45
+    },
+    {
+      "subject": "算数",
+      "topic": "わり算の筆算",
+      "minutes": 45
+    }
+  ]
+}

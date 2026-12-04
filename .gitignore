@@ -1,0 +1,29 @@
+# secrets
+secrets/
+*_key
+*.pem
+# fetched / built
+native/openjtalk/upstream/
+native/openjtalk/src/
+native/openjtalk/dic/
+native/openjtalk/*.o
+native/openjtalk/open_jtalk
+native/openjtalk/mecab-dict-index
+native/openjtalk/dic.tar.gz
+native/whisper/upstream/
+native/whisper/ggml/
+native/whisper/src/
+native/whisper/include/
+native/whisper/app/
+native/whisper/stt
+native/whisper/**/*.o
+native/usbmic/usbmic
+native/rtc/ds3231
+*.bin
+*.htsvoice
+# runtime
+log/
+voice_cache/
+__pycache__/
+*.wav
+*.raw

@@ -1,0 +1,47 @@
+<SLM:system>
+  <!-- USB serial driver for the M5Stack face. It daemonizes itself, so no repair action. -->
+  <SLM:component name="usb_serial">
+    <SLM:command>/data/tsukue/devc-serusb</SLM:command>
+    <SLM:args>-d path=/dev/usb/io-usb-otg</SLM:args>
+  </SLM:component>
+  <SLM:component name="logger">
+    <SLM:command>/usr/bin/python3</SLM:command>
+    <SLM:args>/data/tsukue/app/logger.py</SLM:args>
+    <SLM:repair>restart</SLM:repair>
+  </SLM:component>
+  <SLM:component name="watch">
+    <SLM:command>/usr/bin/python3</SLM:command>
+    <SLM:args>/data/tsukue/app/watch.py</SLM:args>
+    <SLM:repair>restart</SLM:repair>
+  </SLM:component>
+  <SLM:component name="lesson_sched">
+    <SLM:command>/usr/bin/python3</SLM:command>
+    <SLM:args>/data/tsukue/app/lesson_sched.py</SLM:args>
+    <SLM:repair>restart</SLM:repair>
+  </SLM:component>
+  <SLM:component name="fake_sensor">
+    <SLM:command>/usr/bin/python3</SLM:command>
+    <SLM:args>/data/tsukue/app/fake_sensor.py</SLM:args>
+    <SLM:repair>restart</SLM:repair>
+  </SLM:component>
+  <SLM:component name="ai_bridge">
+    <SLM:command>/usr/bin/python3</SLM:command>
+    <SLM:args>/data/tsukue/app/ai_bridge.py</SLM:args>
+    <SLM:repair>restart</SLM:repair>
+  </SLM:component>
+  <SLM:component name="web_ui">
+    <SLM:command>/usr/bin/python3</SLM:command>
+    <SLM:args>/data/tsukue/app/web_ui.py</SLM:args>
+    <SLM:repair>restart</SLM:repair>
+  </SLM:component>
+  <SLM:component name="face_link">
+    <SLM:command>/usr/bin/python3</SLM:command>
+    <SLM:args>/data/tsukue/app/face_link.py</SLM:args>
+    <SLM:repair>restart</SLM:repair>
+  </SLM:component>
+  <SLM:component name="ear">
+    <SLM:command>/usr/bin/python3</SLM:command>
+    <SLM:args>/data/tsukue/app/ear.py</SLM:args>
+    <SLM:repair>restart</SLM:repair>
+  </SLM:component>
+</SLM:system>

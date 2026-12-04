@@ -1,0 +1,42 @@
+"""Shared helpers: tiny UDP event bus on localhost."""
+import json, socket, time
+
+LOGGER_PORT = 5700   # logger receives every event
+WATCH_PORT = 5701    # watch receives sensor packets + lesson state
+SCHED_PORT = 5702    # (reserved) sched control
+AI_PORT = 5703       # ai_bridge requests
+UI_PORT = 5704       # button commands for the slide screen (next/prev/choice)
+VOICE_PORT = 5705    # face_link: things for the teacher to say
+EAR_PORT = 5706      # ear: "listen now" (push-to-talk)
+UI_DIR = "/data/tsukue/ui"
+
+_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+def send(port, kind, **data):
+    msg = {"t": time.time(), "kind": kind, **data}
+    try:
+        _sock.sendto(json.dumps(msg).encode(), ("127.0.0.1", port))
+    except OSError:
+        pass  # receiver may be restarting; never crash the sender
+
+def event(src, kind, **data):
+    """Send an event to the logger."""
+    send(LOGGER_PORT, kind, src=src, **data)
+
+def listen(port):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("127.0.0.1", port))
+    return s
+
+_SETTINGS = "/data/tsukue/app/settings.json"
+def cfg(key, default):
+    """Env var first, then settings.json, then default."""
+    import os
+    if key in os.environ:
+        return os.environ[key]
+    try:
+        with open(_SETTINGS) as f:
+            return json.load(f).get(key, default)
+    except (OSError, ValueError):
+        return default

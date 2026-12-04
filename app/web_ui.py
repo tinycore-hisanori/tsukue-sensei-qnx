@@ -1,0 +1,343 @@
+"""web_ui: pages served from the Pi on the home network.
+  /        child page: current lesson, teacher's message, 3 buttons
+  /slides  slide deck for the small monitor (理科・社会), with quizzes.
+           No touch panel needed: physical buttons send UDP commands to UI_PORT.
+  /parent  parent page: today's summary from the event log
+  /plan    parent page: grade / goal (school, entrance exam, both) -> learning plan
+LAN only (no login yet) -- do not expose this port to the internet."""
+import html, json, os, time
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from urllib.parse import urlparse, parse_qs
+from common import send, event, cfg, listen, AI_PORT, UI_DIR, UI_PORT, VOICE_PORT, EAR_PORT
+import threading
+
+PORT = int(cfg("WEB_PORT", "8080"))
+LOG_DIR = "/data/tsukue/log"
+
+CHILD = """<!doctype html><html lang="ja"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>つくえ先生</title>
+<style>
+body{font-family:sans-serif;margin:0;background:#fdf8ef;color:#333}
+header{background:#2e7d5b;color:#fff;padding:14px 18px;font-size:20px}
+#now{padding:18px;font-size:22px}
+#msg{margin:0 18px;padding:18px;background:#fff;border-radius:16px;font-size:24px;line-height:1.6;min-height:90px;box-shadow:0 2px 6px #0002}
+#stall{margin:12px 18px;color:#b35400;font-size:18px;min-height:24px}
+.btns{display:flex;gap:12px;padding:18px;flex-wrap:wrap}
+button{flex:1;min-width:140px;font-size:22px;padding:18px;border:0;border-radius:14px;color:#fff}
+#hint{background:#e0703a}#analogy{background:#3a7be0}#review{background:#7a52c7}
+</style>
+<header>つくえ先生</header>
+<div id="now">…</div>
+<div id="msg">こんにちは！ はじまるまで待っててね。</div>
+<div id="stall"></div>
+<div class="btns">
+<button id="hint" onclick="ask('hint')">わからない</button>
+<button id="analogy" onclick="ask('analogy')">たとえて！</button>
+<button id="review" onclick="ask('review')">ノート見て</button>
+</div>
+<script>
+const label={lesson:"じゅぎょう中",break:"休み時間",off:"今日はおしまい"};
+async function tick(){try{const n=await (await fetch('/api/now')).json();
+document.getElementById('now').textContent=(n.period?n.period+'時間目 ':'')+(n.subject||'')+' '+(n.topic||'')+' ／ '+(label[n.state]||n.state);
+if(n.message)document.getElementById('msg').textContent=n.message;
+document.getElementById('stall').textContent=n.stall?'先生: 手が止まってるかな？':'';}catch(e){}}
+async function ask(k){document.getElementById('msg').textContent='先生が考え中…';await fetch('/api/ask?kind='+k,{method:'POST'});}
+setInterval(tick,2000);tick();
+</script></html>"""
+
+
+SLIDES = """<!doctype html><html lang="ja"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>つくえ先生 スライド</title>
+<style>
+html,body{margin:0;height:100%;background:#fdf8ef;font-family:sans-serif;color:#333}
+#bar{display:flex;justify-content:space-between;align-items:center;background:#2e7d5b;color:#fff;padding:8px 16px;font-size:18px}
+#stage{height:calc(100% - 110px);display:flex;align-items:center;justify-content:center;padding:10px 24px;box-sizing:border-box}
+.card{width:100%;max-width:1000px}
+h1{font-size:40px;margin:0 0 18px;color:#2e7d5b}
+.big{font-size:44px;line-height:1.5;text-align:center}
+ul{font-size:32px;line-height:1.7;margin:0;padding-left:1.2em}
+table{width:100%;border-collapse:separate;border-spacing:0 10px;font-size:30px}
+td{padding:10px 16px;background:#fff;border-radius:12px}
+td.arrow{background:none;text-align:center;color:#e0703a;width:60px}
+th{font-size:22px;color:#777;text-align:left;padding:0 16px}
+.tl td:first-child{color:#3a7be0;font-weight:bold;white-space:nowrap}
+.choices{display:flex;gap:16px;flex-wrap:wrap;margin-top:20px}
+.choices button{flex:1;min-width:200px;font-size:30px;padding:22px;border:0;border-radius:16px;background:#3a7be0;color:#fff}
+.ok{background:#2e9d5b!important}.ng{background:#c0392b!important}
+#explain{font-size:28px;margin-top:16px;min-height:40px}
+.note{background:#fff;border:2px dashed #999;border-radius:12px;padding:16px 24px;font-size:30px;line-height:1.8}
+svg{width:100%;max-height:60vh}
+.row{display:flex;gap:28px;align-items:center}.row>.txt{flex:1;min-width:0}
+.art{flex:0 0 40%}.art svg{width:100%;height:auto;max-height:62vh}
+#nav{display:flex;gap:12px;padding:8px 16px}
+#nav button{flex:1;font-size:24px;padding:12px;border:0;border-radius:12px;background:#ddd}
+</style>
+<div id="bar"><span id="ttl">スライド</span><span id="pg"></span></div>
+<div id="stage"><div class="card" id="card">準備中…</div></div>
+<div id="nav"><button onclick="go(-1)">◀ まえ</button><button onclick="go(1)">つぎ ▶</button></div>
+<script>
+let deck=null,i=0,stamp=0;
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function render(){if(!deck||!deck.slides||!deck.slides.length)return;
+ const s=deck.slides[i];document.getElementById('ttl').textContent=deck.title||'';
+ document.getElementById('pg').textContent=(i+1)+' / '+deck.slides.length;let h='';
+ if(s.type==='question')h=`<div class="big">🤔<br>${esc(s.text)}</div>`;
+ else if(s.type==='points')h=`<h1>${esc(s.title)}</h1><ul>${(s.items||[]).map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`;
+ else if(s.type==='analogy')h=`<h1>${esc(s.title)}</h1><table><tr><th>${esc(s.left)}</th><th></th><th>${esc(s.right)}</th></tr>${(s.pairs||[]).map(p=>`<tr><td>${esc(p[0])}</td><td class="arrow">＝</td><td>${esc(p[1])}</td></tr>`).join('')}</table>`;
+ else if(s.type==='timeline')h=`<h1>${esc(s.title)}</h1><table class="tl">${(s.items||[]).map(p=>`<tr><td>${esc(p[0])}</td><td>${esc(p[1])}</td></tr>`).join('')}</table>`;
+ else if(s.type==='diagram')h=`<h1>${esc(s.title)}</h1>${s.svg||''}`;
+ else if(s.type==='quiz')h=`<h1>クイズ！</h1><div class="big" style="text-align:left">${esc(s.q)}</div><div class="choices">${(s.choices||[]).map((c,n)=>`<button onclick="quiz(this,${n})">${esc(c)}</button>`).join('')}</div><div id="explain"></div>`;
+ else if(s.type==='note')h=`<h1>${esc(s.title)}</h1><div class="note">${(s.lines||[]).map(esc).join('<br>')}</div>`;
+ else h=`<div class="big">${esc(s.text||'')}</div>`;
+ if(s.art&&s.type!=='diagram')h=`<div class="row"><div class="txt">${h}</div><div class="art">${s.art}</div></div>`;
+ document.getElementById('card').innerHTML=h;
+ fetch('/api/slide_seen?n='+i,{method:'POST'});}
+function quiz(b,n){const s=deck.slides[i],ok=n===s.answer;b.classList.add(ok?'ok':'ng');
+ document.getElementById('explain').textContent=(ok?'せいかい！ ':'ざんねん… ')+(s.explain||'');
+ fetch('/api/quiz?ok='+(ok?1:0)+'&n='+i,{method:'POST'});}
+function go(d){if(!deck)return;i=Math.max(0,Math.min(deck.slides.length-1,i+d));render();}
+let cseq=-1;
+async function ctl(){try{const a=await (await fetch('/api/control?since='+Math.max(cseq,0))).json();
+ if(cseq<0){cseq=a.length?a[a.length-1].seq:0;return;}
+ for(const c of a){cseq=c.seq;
+  if(c.cmd==='next')go(1);else if(c.cmd==='prev')go(-1);
+  else if(c.cmd.startsWith('choice')){const b=document.querySelectorAll('.choices button')[+c.cmd.slice(6)];if(b)b.click();}
+  else if(c.cmd.startsWith('btn'))btn('ABC'.indexOf(c.cmd[3]));}}catch(e){}}
+// M5Stack A/B/C: on an unanswered quiz = choice 1/2/3, otherwise A=back, B=hint, C=next
+function btn(k){const s=deck&&deck.slides[i];
+ if(s&&s.type==='quiz'&&!document.querySelector('.choices .ok,.choices .ng')){const b=document.querySelectorAll('.choices button')[k];if(b){b.click();return;}}
+ if(k===0)go(-1);else if(k===2)go(1);else fetch('/api/listen',{method:'POST'});}
+setInterval(ctl,300);
+document.addEventListener('keydown',e=>{if(e.key==='ArrowRight'||e.key===' ')go(1);if(e.key==='ArrowLeft')go(-1);});
+async function poll(){try{const d=await (await fetch('/api/slides')).json();if(d.t&&d.t!==stamp){deck=d;stamp=d.t;i=0;render();}}catch(e){}}
+setInterval(poll,3000);poll();
+</script></html>"""
+
+PLAN_FORM = """<!doctype html><html lang="ja"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>学習計画</title>
+<style>body{font-family:sans-serif;margin:16px;color:#333;max-width:720px}label{display:block;margin:12px 0 4px}
+input,select{font-size:18px;padding:6px;width:100%%;box-sizing:border-box}button{margin-top:16px;font-size:20px;padding:12px 20px}
+td{padding:4px 8px;border-bottom:1px solid #ddd}.m{color:#fff;border-radius:6px;padding:2px 6px;font-size:13px}
+.school{background:#2e7d5b}.exam{background:#c0392b}.review{background:#888}</style>
+<h2>学習計画の設定</h2>
+<form method="post" action="/api/profile">
+<label>学年</label><select name="grade">%(grades)s</select>
+<label>目標</label><select name="goal">%(goals)s</select>
+<label>苦手な教科（読点区切り）</label><input name="weak" value="%(weak)s">
+<label>好きなもの（たとえ話に使う・読点区切り）</label><input name="interests" value="%(interests)s">
+<label>1日の勉強時間（分）</label><input name="minutes_per_day" type="number" value="%(minutes)s">
+<label>教科書の会社（わかれば）</label><input name="publisher" value="%(publisher)s">
+<button>保存して計画を作る</button></form>
+<h3>いまの計画（%(source)s）</h3><table>%(plan_rows)s</table>
+<h3>きょうの時間割</h3><table>%(today_rows)s</table>
+<p style="color:#777">新しい計画は、次に時間割が始まるとき（翌日、または再起動後）から反映されます。</p></html>"""
+
+def plan_page():
+    def load(p, d):
+        try:
+            return json.load(open(p, encoding="utf-8"))
+        except (OSError, ValueError):
+            return d
+    prof = load("/data/tsukue/profile.json", {"grade": 4, "goal": "both", "weak": [], "interests": ["Roblox"], "minutes_per_day": 90, "publisher": ""})
+    plan = load("/data/tsukue/plan.json", {"subjects": [], "source": "未作成"})
+    sched = load("/data/tsukue/app/schedule.json", {"periods": []})
+    e = html.escape
+    opt = lambda vals, cur: "".join(f'<option value="{v}"{" selected" if str(v) == str(cur) else ""}>{lab}</option>' for v, lab in vals)
+    label = {"school": "学校", "exam": "受験", "review": "復習"}
+    rows = "".join(f"<tr><td>{e(s['subject'])}</td><td><span class='m school'>学校</span> {e(s.get('school_unit',''))}</td>"
+                   f"<td>{('<span class=\"m exam\">受験</span> ' + e(s['exam_unit'])) if s.get('exam_unit') else ''}</td>"
+                   f"<td><span class='m review'>復習</span> {e(s.get('review_unit',''))}</td></tr>" for s in plan.get("subjects", []))
+    today = "".join(f"<tr><td>{i}時間目</td><td>{e(p['subject'])}</td><td>{e(p['topic'])}</td>"
+                    f"<td><span class='m {p.get('mode','school')}'>{label.get(p.get('mode'),'')}</span></td><td>{p['minutes']}分</td></tr>"
+                    for i, p in enumerate(sched.get("periods", []), 1))
+    return PLAN_FORM % dict(
+        grades=opt([(g, f"小学{g}年") for g in range(1, 7)], prof.get("grade", 4)),
+        goals=opt([("school", "学校の授業についていく"), ("exam", "中学受験"), ("both", "両方")], prof.get("goal", "both")),
+        weak=e("、".join(prof.get("weak", []))), interests=e("、".join(prof.get("interests", []))),
+        minutes=prof.get("minutes_per_day", 90), publisher=e(prof.get("publisher", "")),
+        source={"ai": "AIが作成", "rule": "学習指導要領の順番で自動作成"}.get(plan.get("source"), plan.get("source", "")),
+        plan_rows=rows, today_rows=today)
+
+def today_events():
+    path = os.path.join(LOG_DIR, time.strftime("events-%Y%m%d.jsonl"))
+    out = []
+    try:
+        for line in open(path, encoding="utf-8", errors="replace"):
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                pass
+    except OSError:
+        pass
+    return out
+
+def parent_page():
+    ev = [e for e in today_events() if e.get("kind") != "sensor"]
+    cnt = lambda k, **f: sum(1 for e in ev if e.get("kind") == k and all(e.get(a) == b for a, b in f.items()))
+    hhmm = lambda t: time.strftime("%H:%M:%S", time.localtime(t or 0))
+    rows = []
+    labels = {"lesson_start": "授業はじまり", "break_start": "休み時間", "stall": "手が止まった",
+              "resumed": "また書きはじめた", "help_pressed": "ボタンを押した", "ai_reply": "先生の返事",
+              "device_lost": "機材がとぎれた", "device_back": "機材がもどった", "day_end": "今日の授業おわり",
+              "slides_ready": "スライドができた", "quiz_answer": "クイズに答えた", "button": "ボタン"}
+    for e in ev:
+        k = e.get("kind")
+        if k not in labels:
+            continue
+        detail = e.get("subject", "") + " " + e.get("topic", "") if k == "lesson_start" else \
+                 e.get("action", "") if k == "stall" else e.get("req", "") + " " + e.get("text", "") if k == "ai_reply" else \
+                 e.get("button", "") if k == "help_pressed" else \
+                 e.get("cmd", "") if k == "button" else \
+                 ("せいかい" if e.get("ok") else "まちがい") if k == "quiz_answer" else \
+                 (e.get("topic", "") + f" ({e.get('provider', '')})") if k == "slides_ready" else e.get("dev", "")
+        rows.append(f"<tr><td>{hhmm(e.get('t'))}</td><td>{labels[k]}</td><td>{html.escape(str(detail))}</td></tr>")
+    restarts = sum(1 for e in ev if e.get("kind") in ("watch_start", "ai_start", "sched_start", "logger_start"))
+    return f"""<!doctype html><html lang="ja"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>きょうの報告</title>
+<style>body{{font-family:sans-serif;margin:16px;color:#333}}td{{padding:4px 8px;border-bottom:1px solid #ddd;vertical-align:top}}
+.k{{display:inline-block;margin:6px 10px 6px 0;padding:10px 14px;background:#f1f5f2;border-radius:10px}}</style>
+<h2>きょうの報告（{time.strftime('%Y-%m-%d')}）</h2>
+<div class="k">授業 {cnt('lesson_start')} コマ</div>
+<div class="k">手が止まった {cnt('stall', action='nudge')} 回</div>
+<div class="k">ヒントを出した {cnt('ai_reply', req='hint')} 回</div>
+<div class="k">先生に話しかけた {cnt('heard')} 回</div>
+<div class="k">ボタンを押した {cnt('help_pressed')} 回</div>
+<div class="k">機材がとぎれた {cnt('device_lost')} 回</div>
+<div class="k">スライドを見た {cnt('slide_seen')} 枚</div>
+<div class="k">クイズ 正解 {cnt('quiz_answer', ok=True)} ／ {cnt('quiz_answer')} 問</div>
+<div class="k">プロセス起動・復活 {restarts} 回</div>
+<table>{''.join(rows[-200:])}</table></html>"""
+
+def slide_at(n):
+    try:
+        with open(os.path.join(UI_DIR, "slides.json")) as f:
+            return json.load(f)["slides"][int(n)]
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return {}
+
+def narration(sl):
+    """What the teacher says for a slide: the AI's "say", or words built from the slide itself."""
+    if sl.get("say"):
+        return sl["say"]
+    t = sl.get("type")
+    if t == "question":
+        return sl.get("text", "")
+    if t == "points":
+        return sl.get("title", "") + "。" + "。".join(sl.get("items", []))
+    if t == "analogy":
+        return sl.get("title", "") + "。" + "。".join(f"{a}は、{b}" for a, b in sl.get("pairs", []))
+    if t == "timeline":
+        return sl.get("title", "") + "。" + "。".join(f"{a}、{b}" for a, b in sl.get("items", []))
+    if t == "quiz":
+        return "クイズだよ。" + sl.get("q", "") + " " + "、".join(sl.get("choices", []))
+    if t == "note":
+        return sl.get("title", "") + "。" + "。".join(sl.get("lines", []))
+    return sl.get("title", "")
+
+class H(BaseHTTPRequestHandler):
+    def _send(self, code, body, ctype="text/html; charset=utf-8"):
+        b = body.encode() if isinstance(body, str) else body
+        self.send_response(code); self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+
+    def do_GET(self):
+        p = urlparse(self.path).path
+        if p == "/":
+            self._send(200, CHILD)
+        elif p == "/slides":
+            self._send(200, SLIDES)
+        elif p == "/api/slides":
+            try:
+                self._send(200, open(os.path.join(UI_DIR, "slides.json"), "rb").read(), "application/json")
+            except OSError:
+                self._send(200, b'{}', "application/json")
+        elif p == "/api/control":
+            since = int(parse_qs(urlparse(self.path).query).get("since", ["0"])[0] or 0)
+            with _lock:
+                new = [{"seq": a, "cmd": c} for a, c in CMDS if a > since]
+            self._send(200, json.dumps(new).encode(), "application/json")
+        elif p == "/plan":
+            self._send(200, plan_page())
+        elif p == "/parent":
+            self._send(200, parent_page())
+        elif p == "/api/now":
+            try:
+                self._send(200, open(os.path.join(UI_DIR, "now.json"), "rb").read(), "application/json")
+            except OSError:
+                self._send(200, b'{"state":"off"}', "application/json")
+        else:
+            self._send(404, "not found")
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        q = parse_qs(u.query)
+        if u.path == "/api/quiz":
+            n = q.get("n", ["?"])[0]
+            event("web", "quiz_answer", ok=q.get("ok", ["0"])[0] == "1", slide=n)
+            sl = slide_at(n)
+            if sl.get("explain"):            # face_link says "せいかい！/おしい！" first, then this
+                send(VOICE_PORT, "say", text=sl["explain"], emo="neutral")
+            return self._send(200, b'{"ok":true}', "application/json")
+        if u.path == "/api/slide_seen":
+            n = q.get("n", ["?"])[0]
+            event("web", "slide_seen", slide=n)
+            words = narration(slide_at(n))
+            if words:                          # the teacher explains the slide; a new slide cuts the old talk
+                send(VOICE_PORT, "say", text=words, emo="neutral", replace=True)
+            return self._send(200, b'{"ok":true}', "application/json")
+        if u.path == "/api/listen":            # push-to-talk (M5Stack B button)
+            send(EAR_PORT, "listen")
+            return self._send(200, b'{"ok":true}', "application/json")
+        if u.path == "/api/make_slides":
+            send(AI_PORT, "slides")
+            return self._send(200, b'{"ok":true}', "application/json")
+        if u.path == "/api/profile":
+            n = int(self.headers.get("Content-Length", 0))
+            f = parse_qs(self.rfile.read(n).decode("utf-8"))
+            g = lambda k, d="": f.get(k, [d])[0].strip()
+            split = lambda v: [x.strip() for x in v.replace(",", "、").split("、") if x.strip()]
+            prof = {"grade": int(g("grade", "4") or 4), "goal": g("goal", "both"), "weak": split(g("weak")),
+                    "interests": split(g("interests")) or ["ゲーム"], "minutes_per_day": int(g("minutes_per_day", "90") or 90),
+                    "publisher": g("publisher")}
+            with open("/data/tsukue/profile.json", "w", encoding="utf-8") as fh:
+                json.dump(prof, fh, ensure_ascii=False)
+            event("web", "profile_saved", grade=prof["grade"], goal=prof["goal"])
+            import subprocess, sys
+            subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "planner.py")], timeout=120)
+            self.send_response(303); self.send_header("Location", "/plan"); self.end_headers()
+            return
+        if u.path == "/api/ask":
+            kind = parse_qs(u.query).get("kind", ["hint"])[0]
+            if kind in ("hint", "analogy", "review"):
+                event("web", "help_pressed", button=kind)
+                send(AI_PORT, kind, reason="button")
+                return self._send(200, b'{"ok":true}', "application/json")
+        self._send(400, "bad request")
+
+    def log_message(self, *a):   # keep stdout quiet
+        pass
+
+# ---- physical buttons -> slide screen ----
+# Any process (micro:bit bridge, M5Stack, test script) sends {"kind":"button","cmd":"next"} to UI_PORT.
+# The slide page polls /api/control?since=N and applies new commands.
+CMDS = []          # list of (seq, cmd)
+_lock = threading.Lock()
+def button_listener():
+    s = listen(UI_PORT)
+    while True:
+        data, _ = s.recvfrom(4096)
+        try:
+            m = json.loads(data)
+        except ValueError:
+            continue
+        cmd = m.get("cmd")
+        if cmd in ("next", "prev", "choice0", "choice1", "choice2", "hint", "btnA", "btnB", "btnC"):
+            with _lock:
+                CMDS.append((len(CMDS) + 1, cmd)); del CMDS[:-50]
+            event("web", "button", cmd=cmd, dev=m.get("dev", "?"))
+            if cmd == "hint":
+                send(AI_PORT, "hint", reason="button")
+threading.Thread(target=button_listener, daemon=True).start()
+
+event("web", "web_start", pid=os.getpid(), http_port=PORT)
+ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()
