@@ -5,9 +5,9 @@
  "slides": [
   {
    "type": "question",
-   "text": "プラレールの電池を反対向きに入れたら、電車はどうなる？",
+   "text": "おもちゃの電車の電池を反対向きに入れたら、電車はどうなる？",
    "art": "<svg viewBox=\"0 0 320 240\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"0\" y=\"196\" width=\"320\" height=\"10\" fill=\"#8d6e63\"/><rect x=\"6\" y=\"206\" width=\"14\" height=\"10\" fill=\"#a1887f\"/><rect x=\"36\" y=\"206\" width=\"14\" height=\"10\" fill=\"#a1887f\"/><rect x=\"66\" y=\"206\" width=\"14\" height=\"10\" fill=\"#a1887f\"/><rect x=\"96\" y=\"206\" width=\"14\" height=\"10\" fill=\"#a1887f\"/><rect x=\"126\" y=\"206\" width=\"14\" height=\"10\" fill=\"#a1887f\"/><rect x=\"156\" y=\"206\" width=\"14\" height=\"10\" fill=\"#a1887f\"/><rect x=\"186\" y=\"206\" width=\"14\" height=\"10\" fill=\"#a1887f\"/><rect x=\"216\" y=\"206\" width=\"14\" height=\"10\" fill=\"#a1887f\"/><rect x=\"246\" y=\"206\" width=\"14\" height=\"10\" fill=\"#a1887f\"/><rect x=\"276\" y=\"206\" width=\"14\" height=\"10\" fill=\"#a1887f\"/><rect x=\"306\" y=\"206\" width=\"14\" height=\"10\" fill=\"#a1887f\"/><g transform=\"translate(40 128) scale(1.2)\"><rect x=\"0\" y=\"0\" width=\"120\" height=\"56\" rx=\"14\" fill=\"#3a7be0\"/><rect x=\"96\" y=\"8\" width=\"20\" height=\"40\" rx=\"8\" fill=\"#3a7be0\"/><rect x=\"12\" y=\"10\" width=\"22\" height=\"18\" rx=\"3\" fill=\"#dff1ff\"/><rect x=\"42\" y=\"10\" width=\"22\" height=\"18\" rx=\"3\" fill=\"#dff1ff\"/><rect x=\"72\" y=\"10\" width=\"22\" height=\"18\" rx=\"3\" fill=\"#dff1ff\"/><rect x=\"0\" y=\"36\" width=\"120\" height=\"6\" fill=\"#ffd166\"/><circle cx=\"26\" cy=\"60\" r=\"10\" fill=\"#444\"/><circle cx=\"94\" cy=\"60\" r=\"10\" fill=\"#444\"/><circle cx=\"26\" cy=\"60\" r=\"4\" fill=\"#bbb\"/><circle cx=\"94\" cy=\"60\" r=\"4\" fill=\"#bbb\"/></g><g transform=\"translate(250 60) rotate(180) scale(0.9)\"><rect x=\"-40\" y=\"-16\" width=\"72\" height=\"32\" rx=\"5\" fill=\"#333\"/><rect x=\"-40\" y=\"-16\" width=\"30\" height=\"32\" rx=\"5\" fill=\"#e0703a\"/><rect x=\"32\" y=\"-7\" width=\"8\" height=\"14\" rx=\"2\" fill=\"#999\"/><text x=\"20\" y=\"7\" font-size=\"20\" fill=\"#fff\" text-anchor=\"middle\" font-family=\"sans-serif\" font-weight=\"bold\">+</text><text x=\"-26\" y=\"7\" font-size=\"22\" fill=\"#fff\" text-anchor=\"middle\" font-family=\"sans-serif\" font-weight=\"bold\">−</text></g><path d=\"M196 92 Q180 118 170 126\" stroke=\"#c0392b\" stroke-width=\"5\" fill=\"none\" stroke-dasharray=\"8 6\"/><text x=\"262\" y=\"118\" font-size=\"46\" fill=\"#c0392b\" font-family=\"sans-serif\" font-weight=\"bold\">?</text></svg>",
-   "say": "プラレールの電車、電池を反対向きに入れたらどうなると思う？ 動かない？ それとも何か変わるかな。"
+   "say": "おもちゃの電車、電池を反対向きに入れたらどうなると思う？ 動かない？ それとも何か変わるかな。"
   },
   {
    "type": "points",
@@ -25,7 +25,7 @@
    "type": "analogy",
    "title": "電車でたとえると",
    "left": "電気の回路",
-   "right": "山手線",
+   "right": "環状線",
    "pairs": [
     [
      "回路（電気の通り道）",
@@ -45,7 +45,7 @@
     ]
    ],
    "art": "<svg viewBox=\"0 0 320 240\" xmlns=\"http://www.w3.org/2000/svg\"><ellipse cx=\"160\" cy=\"120\" rx=\"120\" ry=\"85\" fill=\"none\" stroke=\"#7cc46b\" stroke-width=\"12\"/><ellipse cx=\"160\" cy=\"120\" rx=\"120\" ry=\"85\" fill=\"none\" stroke=\"#fff\" stroke-width=\"2\" stroke-dasharray=\"10 10\"/><g transform=\"translate(220 44) scale(0.6)\"><rect x=\"0\" y=\"0\" width=\"120\" height=\"56\" rx=\"14\" fill=\"#7cc46b\"/><rect x=\"96\" y=\"8\" width=\"20\" height=\"40\" rx=\"8\" fill=\"#7cc46b\"/><rect x=\"12\" y=\"10\" width=\"22\" height=\"18\" rx=\"3\" fill=\"#dff1ff\"/><rect x=\"42\" y=\"10\" width=\"22\" height=\"18\" rx=\"3\" fill=\"#dff1ff\"/><rect x=\"72\" y=\"10\" width=\"22\" height=\"18\" rx=\"3\" fill=\"#dff1ff\"/><rect x=\"0\" y=\"36\" width=\"120\" height=\"6\" fill=\"#ffd166\"/><circle cx=\"26\" cy=\"60\" r=\"10\" fill=\"#444\"/><circle cx=\"94\" cy=\"60\" r=\"10\" fill=\"#444\"/><circle cx=\"26\" cy=\"60\" r=\"4\" fill=\"#bbb\"/><circle cx=\"94\" cy=\"60\" r=\"4\" fill=\"#bbb\"/></g><g transform=\"translate(40 160) scale(0.6)\"><rect x=\"0\" y=\"0\" width=\"120\" height=\"56\" rx=\"14\" fill=\"#7cc46b\"/><rect x=\"96\" y=\"8\" width=\"20\" height=\"40\" rx=\"8\" fill=\"#7cc46b\"/><rect x=\"12\" y=\"10\" width=\"22\" height=\"18\" rx=\"3\" fill=\"#dff1ff\"/><rect x=\"42\" y=\"10\" width=\"22\" height=\"18\" rx=\"3\" fill=\"#dff1ff\"/><rect x=\"72\" y=\"10\" width=\"22\" height=\"18\" rx=\"3\" fill=\"#dff1ff\"/><rect x=\"0\" y=\"36\" width=\"120\" height=\"6\" fill=\"#ffd166\"/><circle cx=\"26\" cy=\"60\" r=\"10\" fill=\"#444\"/><circle cx=\"94\" cy=\"60\" r=\"10\" fill=\"#444\"/><circle cx=\"26\" cy=\"60\" r=\"4\" fill=\"#bbb\"/><circle cx=\"94\" cy=\"60\" r=\"4\" fill=\"#bbb\"/></g><rect x=\"128\" y=\"102\" width=\"64\" height=\"36\" rx=\"6\" fill=\"#fff\" stroke=\"#999\" stroke-width=\"3\"/><text x=\"160\" y=\"127\" font-size=\"18\" text-anchor=\"middle\" font-family=\"sans-serif\" fill=\"#555\">駅</text></svg>",
-   "say": "回路は山手線みたいなもの。輪っかの線路がつながっているから電車は走れる。どこか一か所でも線路がとぎれたら止まっちゃうよね。"
+   "say": "回路は環状線みたいなもの。輪っかの線路がつながっているから電車は走れる。どこか一か所でも線路がとぎれたら止まっちゃうよね。"
   },
   {
    "type": "diagram",

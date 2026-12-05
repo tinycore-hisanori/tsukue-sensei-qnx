@@ -37,7 +37,25 @@ It runs on a **Raspberry Pi 4 with QNX 8.0** and talks through an **M5Stack** fa
 | `m5face/` | Arduino sketch for M5Stack (M5Unified + M5Stack-Avatar) |
 | `docs/SPEC_ja.md` | Design notes (Japanese) |
 
+## QNX 8.0 — what to look at
+
+| Feature | QNX technology | Files |
+|---|---|---|
+| UVC webcam driver (MJPEG stills + motion watch) | libusbdi isochronous | `native/usbcam/usbcam.c` |
+| UAC1 USB microphone driver | libusbdi isochronous | `native/usbmic/usbmic.c` |
+| DS3231 real-time clock | `devctl(DCMD_I2C_*)` on `/dev/i2c1` | `native/rtc/ds3231.c` |
+| Self-healing services (9 processes) | SLM, `repair=restart` | `app/slm-tsukue.xml`, `system/boot.sh` |
+| Boot to kiosk slides | `post_startup.sh`, Weston kiosk-shell | `system/` |
+| Japanese TTS on QNX | Open JTalk built with `qcc` | `native/openjtalk/` |
+| Speech recognition on QNX | whisper.cpp built with `qcc` | `native/whisper/` |
+| M5Stack face over USB serial | `devc-serusb`, termios | `app/face_link.py` |
+
+Submission text: `docs/DEVPOST.md` (日本語: `docs/DEVPOST_ja.md`). Third-party licenses: `THIRD_PARTY_NOTICES.md`.
+
 ## Build (QNX SDP 8.0, aarch64le)
+
+- QNX version: SDP 8.0.0 (QNX Everywhere), target: Raspberry Pi 4 hardware, toolchain: `qcc -Vgcc_ntoaarch64le`
+
 
 ```sh
 cd native/usbmic   && make
@@ -56,6 +74,8 @@ Copy `app/` to `/data/tsukue/app`, binaries/dictionary/voice/models to `/data/ts
 Put your Anthropic API key in `/data/tsukue/secrets/anthropic_key` (without it, a built-in mock teacher is used).
 
 ## Third-party software and data
+
+Details and attributions: `THIRD_PARTY_NOTICES.md`.
 
 | Component | License |
 |---|---|
