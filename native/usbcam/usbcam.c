@@ -202,17 +202,19 @@ static int write_jpeg(const char *path, const uint8_t *f, size_t n)
 }
 
 /* ---------- streaming ---------- */
-#define NURB 8
-#define NPK 32                                 /* packets (microframes) per URB */
+#define MAXURB 8
+static int NURB = 4;                           /* -u: URBs in flight (the xHCI ring is small) */
+static int NPK = 32;                           /* -k: packets (microframes) per URB */
 static struct usbd_pipe *iso;
 static int maxp;
 typedef struct { struct usbd_urb *urb; uint8_t *buf; usbd_isoch_frame_request_t *fl; } slot_t;
-static slot_t slots[NURB];
+static slot_t slots[MAXURB];
 static uint8_t *frame; static size_t flen, fcap;
 static int fid = -1, ferr;
 static int got, skip = 20, want = 1;
 static const char *out;
 static long pk_ok, pk_bad, frames_seen;
+static FILE *rawf;                             /* -R: dump raw URB buffers for analysis */
 
 static void finish_frame(void)
 {
@@ -259,6 +261,21 @@ static void iso_done(struct usbd_urb *urb, struct usbd_pipe *p, void *h)
     uint32_t st = 0, len = 0;
     usbd_urb_status(urb, &st, &len);
     pthread_mutex_lock(&mtx);
+    if (rawf) {
+        uint32_t hdr[2 + 2 * 64]; hdr[0] = st; hdr[1] = len;
+        for (int k = 0; k < NPK; k++) { hdr[2 + 2 * k] = slots[i].fl[k].frame_len; hdr[3 + 2 * k] = slots[i].fl[k].frame_status; }
+        fwrite(hdr, 4, 2 + 2 * NPK, rawf); fwrite(slots[i].buf, 1, NPK * maxp, rawf);
+    }
+    static int shown;
+    if (verbose > 2 && shown < 6) {
+        shown++;
+        fprintf(stderr, "usbcam: urb %d status 0x%x len %u:", i, st, len);
+        for (int k = 0; k < NPK && k < 12; k++) {
+            uint8_t *b = slots[i].buf + k * maxp;
+            fprintf(stderr, " [%u/0x%x %02x %02x]", slots[i].fl[k].frame_len, slots[i].fl[k].frame_status, b[0], b[1]);
+        }
+        fprintf(stderr, "\n");
+    }
     for (int k = 0; k < NPK; k++) {
         uint32_t n = slots[i].fl[k].frame_len;
         if (n > (uint32_t)maxp) n = maxp;
@@ -282,7 +299,7 @@ static void submit(int i)
 int main(int argc, char **argv)
 {
     int dump = 0, want_frame = -1, c, timeout = 10;
-    while ((c = getopt(argc, argv, "dVv:p:f:s:n:o:t:")) != -1) {
+    while ((c = getopt(argc, argv, "dVv:p:f:s:n:o:t:u:k:R:")) != -1) {
         switch (c) {
         case 'd': dump = 1; break;
         case 'V': verbose++; break;
@@ -293,6 +310,9 @@ int main(int argc, char **argv)
         case 'n': want = atoi(optarg); if (want < 1) want = 1; break;
         case 'o': out = optarg; break;
         case 't': timeout = atoi(optarg); break;
+        case 'R': rawf = fopen(optarg, "wb"); break;
+        case 'u': NURB = atoi(optarg); if (NURB < 1) NURB = 1; if (NURB > MAXURB) NURB = MAXURB; break;
+        case 'k': NPK = atoi(optarg); if (NPK < 1) NPK = 1; if (NPK > 64) NPK = 64; break;
         default: fprintf(stderr, "usage: usbcam -d | [-f FRAME] [-s SKIP] [-n COUNT] -o FILE.jpg\n"); return 1;
         }
     }
@@ -402,11 +422,12 @@ int main(int argc, char **argv)
     while (!stop && time(NULL) - t0 < timeout) {
         struct timespec w; clock_gettime(CLOCK_REALTIME, &w); w.tv_sec += 1;
         pthread_cond_timedwait(&cv, &mtx, &w);
-        if (verbose > 1) fprintf(stderr, "usbcam: packets ok %ld bad %ld frames %ld\n", pk_ok, pk_bad, frames_seen);
+        if (verbose == 2) fprintf(stderr, "usbcam: packets ok %ld bad %ld frames %ld\n", pk_ok, pk_bad, frames_seen);
     }
     pthread_mutex_unlock(&mtx);
     stop = 1;
     stage = "close";
+    if (rawf) { pthread_mutex_lock(&mtx); fclose(rawf); rawf = NULL; pthread_mutex_unlock(&mtx); }
     usbd_abort_pipe(iso);
     usleep(50000);
     usbd_close_pipe(iso);

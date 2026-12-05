@@ -7,6 +7,7 @@ It runs on a **Raspberry Pi 4 with QNX 8.0** and talks through an **M5Stack** fa
 - Shows illustrated slides on an HDMI monitor in kiosk mode, and narrates each slide
 - Notices when the child is stuck, gives hints, and reports to the parent
 - **Speaks with on-device Japanese TTS** (Open JTalk ported to QNX) through the M5Stack speaker, with lip-sync
+- **Looks at the notebook** through a USB webcam with a custom UVC driver (libusbdi)
 - **Listens through a USB microphone** using a custom libusbdi UAC1 driver and **whisper.cpp ported to QNX**
 - Starts by itself at power-on (SLM), keeps time offline with a DS3231 RTC
 
@@ -28,6 +29,8 @@ It runs on a **Raspberry Pi 4 with QNX 8.0** and talks through an **M5Stack** fa
 | `app/` | Python services (QNX `python3`), SLM config, curriculum JSON |
 | `system/` | `boot.sh` (called from post_startup), kiosk launcher, Weston config |
 | `native/usbmic/` | USB Audio Class 1 mic capture with QNX libusbdi (isochronous IN) |
+| `native/usbcam/` | USB Video Class (UVC) webcam still grabber with QNX libusbdi (MJPEG over high-bandwidth isochronous IN) |
+| `native/usbcam/` | USB Video Class (UVC) webcam still grabber with QNX libusbdi (MJPEG over high-bandwidth isochronous IN) |
 | `native/rtc/` | DS3231 RTC tool over QNX I2C (`/dev/i2c1`) |
 | `native/openjtalk/` | Flat Makefile + fetch script to build Open JTalk + hts_engine with `qcc` |
 | `native/whisper/` | Flat Makefile + fetch script to build whisper.cpp (CPU, NEON) with `qcc`; `stt.cpp` server |
@@ -38,6 +41,7 @@ It runs on a **Raspberry Pi 4 with QNX 8.0** and talks through an **M5Stack** fa
 
 ```sh
 cd native/usbmic   && make
+cd native/usbcam   && make     # then: chown root:root usbcam && chmod 4755 usbcam
 cd native/rtc      && make
 cd native/openjtalk && ./prepare.sh && make -j8 && ./build_dic.sh   # build_dic runs on Linux/WSL
 cd native/whisper  && ./prepare.sh && make -j8

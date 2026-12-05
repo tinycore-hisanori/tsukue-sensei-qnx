@@ -4,6 +4,8 @@
 D=/data/tsukue
 mkdir -p $D/log
 (
+  # 0) QNX's camera service grabs every UVC camera; usbcam talks to ours directly, so stop it.
+  slay -f sensor >/dev/null 2>&1
   # 1) The Pi has no clock of its own: read the DS3231 RTC on I2C first.
   [ -x $D/ds3231 ] && $D/ds3231 -s >> $D/log/boot.log 2>&1
   # 2) No RTC (or it lost its time): wait up to 90 s for NTP. Start anyway if offline.
