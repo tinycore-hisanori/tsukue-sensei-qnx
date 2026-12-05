@@ -18,6 +18,7 @@ TTS_DIR = "/data/tsukue"
 CACHE = "/data/tsukue/voice_cache"
 LOG_DIR = "/data/tsukue/log"
 BEAT_TIMEOUT = 4.0
+TTS_PRIO = int(cfg("TTS_PRIO", 15))          # speech synthesis: above ordinary work, below the audio stream
 AUDIO_PRIO = int(cfg("AUDIO_PRIO", 25))       # QNX priority of the audio thread (0 = like everyone else)
 CHUNK = 4096                                   # bytes per audio packet (0.128 s at 16 kHz / 16 bit)
 VOICE_OF = {"happy": "happy", "sad": "sad", "angry": "angry"}   # face -> voice (others: neutral)
@@ -61,7 +62,7 @@ def synth(text, emo):
         return open(raw, "rb").read()
     wav = f"{raw}.{threading.get_ident()}.wav"
     voice = f"{TTS_DIR}/voice/tohoku-f01-{v}.htsvoice"
-    subprocess.run([f"{TTS_DIR}/open_jtalk", "-x", f"{TTS_DIR}/dic", "-m", voice, "-ow", wav],
+    subprocess.run(["on", "-p", f"{TTS_PRIO}r", f"{TTS_DIR}/open_jtalk", "-x", f"{TTS_DIR}/dic", "-m", voice, "-ow", wav],
                    input=text.encode(), check=True, timeout=30)
     data = open(wav, "rb").read()
     os.remove(wav)
@@ -213,6 +214,10 @@ class LogTail:
             out.append(l)
         return out
 
+def stats_event(st):
+    event("face", "audio_stats", packets=st["packets"], sec=round(st["packets"] * 0.128, 2),
+          max_wait_ms=round(st["max_wait_ms"], 1), underruns=st["underruns"], audio_prio=AUDIO_PRIO)
+
 BTN = {"A": "btnA", "B": "btnB", "C": "btnC"}
 
 def run():
@@ -271,12 +276,15 @@ def run():
             cut.clear()
             pcm = None
         if pcm is None and not ready.empty():
+            if st:
+                stats_event(st)
             pcm, pos, credit = ready.get(), 0, 2
-            st = {"packets": 0, "max_wait_ms": 0.0, "underruns": 0, "t0": time.monotonic()}
+            st = {"packets": 0, "max_wait_ms": 0.0, "underruns": 0, "t0": time.monotonic(), "end": 0}
         while pcm is not None and credit > 0:
             part = pcm[pos:pos + CHUNK]
             if not part:
                 pcm = None
+                st["end"] = time.monotonic()
                 break
             if k_at and st["packets"] >= 2:   # how long the packet waited after the M5Stack asked for it
                 st["max_wait_ms"] = max(st["max_wait_ms"], (time.monotonic() - k_at) * 1000)
@@ -284,9 +292,8 @@ def run():
             pos += len(part)
             credit -= 1
             st["packets"] += 1
-        if pcm is None and st and time.monotonic() - st["t0"] > st["packets"] * 0.128 + 0.3:
-            event("face", "audio_stats", packets=st["packets"], sec=round(st["packets"] * 0.128, 2),
-                  max_wait_ms=round(st["max_wait_ms"], 1), underruns=st["underruns"], audio_prio=AUDIO_PRIO)
+        if pcm is None and st and st["end"] and time.monotonic() - st["end"] > 0.6:
+            stats_event(st)
             st = None
 
         for l in tail.lines():
