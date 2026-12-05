@@ -9,7 +9,7 @@
 Restarted by SLM if it dies. Opening the port resets the ESP32, so we keep it open.
 """
 import array, hashlib, json, os, queue, select, subprocess, termios, threading, time
-from common import send, event, cfg, listen, rt_priority, UI_PORT, VOICE_PORT
+from common import send, event, cfg, listen, rt_priority, UI_PORT, VOICE_PORT, EAR_PORT
 
 DEV = cfg("FACE_DEV", "/dev/serusb1")
 BAUD = int(cfg("FACE_BAUD", 921600))          # on QNX the speed value is the baud rate itself
@@ -279,6 +279,7 @@ def run():
             if st:
                 stats_event(st)
             pcm, pos, credit = ready.get(), 0, 2
+            send(EAR_PORT, "speaking", sec=round(len(pcm) / 32000 + 0.4, 2))   # ear: don't take the teacher's voice for the child's
             st = {"packets": 0, "max_wait_ms": 0.0, "underruns": 0, "t0": time.monotonic(), "end": 0}
         while pcm is not None and credit > 0:
             part = pcm[pos:pos + CHUNK]
