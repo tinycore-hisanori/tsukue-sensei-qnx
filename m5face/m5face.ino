@@ -67,6 +67,10 @@ void queueAudio() {
   uint32_t sum = 0;
   for (int i = 0; i < n; i += 8) sum += abs(p[i]);
   level[wbuf] = (uint8_t)min<uint32_t>(255, (sum / (n / 8 + 1)) / 24);
+  static uint32_t lastQueued = 0;
+  if (!M5.Speaker.isPlaying(0) && lastQueued && millis() - lastQueued < 400)
+    Serial.println("U");                              // ran dry mid-sentence: the Pi was late
+  lastQueued = millis();
   while (M5.Speaker.isPlaying(0) >= 2) delay(1);     // 0=なし 1=再生中 2=再生中+待ちあり
   M5.Speaker.playRaw(p, n, RATE, false, 1, 0, false);
   playingBuf = wbuf;

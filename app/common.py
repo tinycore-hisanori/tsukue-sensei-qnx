@@ -41,3 +41,17 @@ def cfg(key, default):
             return json.load(f).get(key, default)
     except (OSError, ValueError):
         return default
+
+
+def rt_priority(prio, policy="rr"):
+    """Set the QNX priority of the *calling thread* (QNX applies sched_setscheduler(0) per thread).
+    Threads created afterwards inherit it. prio <= 0 leaves the thread as it is."""
+    import os
+    if int(prio) <= 0:
+        return None
+    pol = {"fifo": os.SCHED_FIFO, "rr": os.SCHED_RR}[policy]
+    try:
+        os.sched_setscheduler(0, pol, os.sched_param(int(prio)))
+        return f"{int(prio)}{policy[0]}"
+    except OSError as e:
+        return f"error: {e}"

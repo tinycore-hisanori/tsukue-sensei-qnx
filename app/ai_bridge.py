@@ -15,7 +15,7 @@ lesson never waits on the network. Only standard-library Python is used
 Secrets: put the API key in /data/tsukue/secrets/anthropic_key (chmod 600).
 """
 import base64, json, os, time, urllib.request, urllib.error
-from common import listen, event, cfg, send, AI_PORT, VOICE_PORT
+from common import listen, event, cfg, send, rt_priority, AI_PORT, VOICE_PORT
 
 KEY_FILE = "/data/tsukue/secrets/anthropic_key"
 CA = "/etc/ssl/certs/cacert.pem"
@@ -295,7 +295,8 @@ def ask_local_sys(prompt, system, max_tokens):
 slides_for = None   # (subject, topic) of the deck on screen
 
 s = listen(AI_PORT)
-event("ai", "ai_start", pid=os.getpid(), model=MODEL, has_key=bool(read_key()), local=bool(LOCAL_URL))
+AI_PRIO = rt_priority(int(cfg("AI_PRIO", 9)))     # the AI may be slow; it must not slow the lesson
+event("ai", "ai_start", pid=os.getpid(), prio=AI_PRIO, model=MODEL, has_key=bool(read_key()), local=bool(LOCAL_URL))
 last_req = 0.0
 while True:
     data, _ = s.recvfrom(65536)

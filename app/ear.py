@@ -16,9 +16,10 @@ RAW = "/tmp/ear.raw"
 START_LEVEL = int(cfg("EAR_START", 1500))   # loudness that counts as "talking"
 END_SILENCE = float(cfg("EAR_SILENCE", 0.9))  # seconds of quiet that end the question
 MAX_SEC, WAIT_SEC = 8.0, 4.0
+STT_PRIO = int(cfg("STT_PRIO", 8))          # below the 10 of ordinary processes, far below the voice (25)
 
 def start_stt():
-    p = subprocess.Popen([f"{D}/stt", "-m", MODEL, "-s", "-t", "4"],
+    p = subprocess.Popen(["on", "-p", f"{STT_PRIO}r", f"{D}/stt", "-m", MODEL, "-s", "-t", "4"],   # QNX: start whisper at a low priority
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     line = p.stdout.readline().strip()          # "READY" once the model is loaded
     event("ear", "stt_ready" if line == "READY" else "stt_fail", pid=p.pid)

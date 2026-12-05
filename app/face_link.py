@@ -9,7 +9,7 @@
 Restarted by SLM if it dies. Opening the port resets the ESP32, so we keep it open.
 """
 import array, hashlib, json, os, queue, select, subprocess, termios, threading, time
-from common import send, event, cfg, listen, UI_PORT, VOICE_PORT
+from common import send, event, cfg, listen, rt_priority, UI_PORT, VOICE_PORT
 
 DEV = cfg("FACE_DEV", "/dev/serusb1")
 BAUD = int(cfg("FACE_BAUD", 921600))          # on QNX the speed value is the baud rate itself
@@ -18,6 +18,7 @@ TTS_DIR = "/data/tsukue"
 CACHE = "/data/tsukue/voice_cache"
 LOG_DIR = "/data/tsukue/log"
 BEAT_TIMEOUT = 4.0
+AUDIO_PRIO = int(cfg("AUDIO_PRIO", 25))       # QNX priority of the audio thread (0 = like everyone else)
 CHUNK = 4096                                   # bytes per audio packet (0.128 s at 16 kHz / 16 bit)
 VOICE_OF = {"happy": "happy", "sad": "sad", "angry": "angry"}   # face -> voice (others: neutral)
 
@@ -224,10 +225,13 @@ def run():
         os.read(fd, 4096)                     # drop the boot chatter
     except OSError:
         pass
-    event("face", "face_start", pid=os.getpid(), dev=DEV, baud=BAUD)
+    prio = rt_priority(AUDIO_PRIO, "fifo")     # this thread streams the voice: it must never wait for whisper/AI
+    event("face", "face_start", pid=os.getpid(), dev=DEV, baud=BAUD, audio_prio=prio)
     tail, buf = LogTail(), b""
     last_beat, lost, revert_at = time.time(), False, 0
     pcm, pos, credit = None, 0, 0             # audio being streamed; credit = packets M5 can take now
+    st = None                                 # stats of the utterance being streamed
+    k_at = 0.0                                # when the last "K" (room for one more packet) arrived
     face = "neutral"
     put(fd, "F neutral")
     while True:
@@ -251,6 +255,10 @@ def run():
                         pcm = None
                 elif s == "K":
                     credit += 1
+                    k_at = time.monotonic()
+                elif s == "U":                # M5Stack: speaker ran dry in the middle of a sentence
+                    if st and st["packets"] > 2:
+                        st["underruns"] += 1
                     last_beat = time.time()   # K also proves the M5Stack is alive
                 elif s.startswith("B ") and s[2:] in BTN:
                     send(UI_PORT, "button", cmd=BTN[s[2:]], dev="m5face")
@@ -264,14 +272,22 @@ def run():
             pcm = None
         if pcm is None and not ready.empty():
             pcm, pos, credit = ready.get(), 0, 2
+            st = {"packets": 0, "max_wait_ms": 0.0, "underruns": 0, "t0": time.monotonic()}
         while pcm is not None and credit > 0:
             part = pcm[pos:pos + CHUNK]
             if not part:
                 pcm = None
                 break
+            if k_at and st["packets"] >= 2:   # how long the packet waited after the M5Stack asked for it
+                st["max_wait_ms"] = max(st["max_wait_ms"], (time.monotonic() - k_at) * 1000)
             write_all(fd, f"A {len(part)}\n".encode() + part)
             pos += len(part)
             credit -= 1
+            st["packets"] += 1
+        if pcm is None and st and time.monotonic() - st["t0"] > st["packets"] * 0.128 + 0.3:
+            event("face", "audio_stats", packets=st["packets"], sec=round(st["packets"] * 0.128, 2),
+                  max_wait_ms=round(st["max_wait_ms"], 1), underruns=st["underruns"], audio_prio=AUDIO_PRIO)
+            st = None
 
         for l in tail.lines():
             try:
