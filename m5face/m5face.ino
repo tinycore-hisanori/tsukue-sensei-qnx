@@ -52,6 +52,7 @@ void handle(const String &cmd) {
   else if (c == 'S') { avatar.setSpeechText(arg.c_str()); clearAt = arg.length() ? millis() + 6000 : 0; }
   else if (c == 'V') M5.Speaker.setVolume(arg.toInt());
   else if (c == 'P') Serial.println("H");
+  else if (c == 'R') { Serial.println("R"); Serial.flush(); delay(50); ESP.restart(); }   // Pi asks for a clean start (speaker stuck etc.)
   else if (c == 'A') {
     aWant = arg.toInt();
     if (aWant <= 0 || aWant > BUFBYTES) aWant = 0;   // 壊れたヘッダは捨てる

@@ -216,6 +216,14 @@ BTN = {"A": "btnA", "B": "btnB", "C": "btnC"}
 
 def run():
     fd = open_port()
+    # Start the M5Stack fresh: it runs on its own battery while the Pi is off, and its speaker
+    # was once found silent (mouth moving, no sound) until a reset. Old firmware ignores "R".
+    put(fd, "R")
+    time.sleep(3.5)
+    try:
+        os.read(fd, 4096)                     # drop the boot chatter
+    except OSError:
+        pass
     event("face", "face_start", pid=os.getpid(), dev=DEV, baud=BAUD)
     tail, buf = LogTail(), b""
     last_beat, lost, revert_at = time.time(), False, 0
