@@ -17,7 +17,8 @@ from common import listen, send, event, cfg, rt_priority, EAR_PORT, AI_PORT, VOI
 D = "/data/tsukue"
 MIC_PRIO = int(cfg("MIC_PRIO", 22))         # capture: above everything but the voice stream (25)
 USBMIC = ["on", "-p", f"{MIC_PRIO}f", f"{D}/usbmic", "-a", str(cfg("MIC_ALT", 3)), "-t", "0"]
-MODEL = cfg("STT_MODEL", f"{D}/models/ggml-base-q5_1.bin")
+MODEL = cfg("STT_MODEL", f"{D}/models/ggml-base-q5_1.bin")          # fast: wake word
+Q_MODEL = cfg("STT_Q_MODEL", f"{D}/models/ggml-small-q5_1.bin")    # accurate: the question itself
 RAW = "/tmp/ear.raw"
 START_LEVEL = int(cfg("EAR_START", 1500))   # loudness that counts as "talking"
 END_SILENCE = float(cfg("EAR_SILENCE", 0.9))  # seconds of quiet that end the question
@@ -25,15 +26,15 @@ MAX_SEC, WAIT_SEC = 8.0, 4.0
 STT_PRIO = int(cfg("STT_PRIO", 8))          # below the 10 of ordinary processes, far below the voice (25)
 WAKE = str(cfg("WAKE_WORD", "1")) == "1"
 WAKE_MIN, WAKE_MAX = 0.4, 4.0               # a burst of speech this long may be "つくえ先生"
-WAKE_A = re.compile(r"(つくえ|ツクエ|机|突く|付くえ)")
+WAKE_A = re.compile(r"(つく[えべへいめけ]|ツク[エベヘイメケ]|机|突く|付く|尽く)")   # whisper often hears "つくべ"
 WAKE_B = re.compile(r"(せんせ|先生|センセ)")
 chunks = queue.Queue(maxsize=600)           # (time, pcm 0.1 s, peak) from the capture thread
 
-def start_stt():
-    p = subprocess.Popen(["on", "-p", f"{STT_PRIO}r", f"{D}/stt", "-m", MODEL, "-s", "-t", "4"],   # QNX: start whisper at a low priority
+def start_stt(model=MODEL):
+    p = subprocess.Popen(["on", "-p", f"{STT_PRIO}r", f"{D}/stt", "-m", model, "-s", "-t", "4"],   # QNX: start whisper at a low priority
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     line = p.stdout.readline().strip()          # "READY" once the model is loaded
-    event("ear", "stt_ready" if line == "READY" else "stt_fail", pid=p.pid)
+    event("ear", "stt_ready" if line == "READY" else "stt_fail", pid=p.pid, model=os.path.basename(model))
     return p
 
 def capture():
@@ -115,21 +116,23 @@ def transcribe(stt, pcm, words=""):
     return unloop(stt.stdout.readline().strip())
 
 def is_wake(text):
-    t = re.sub(r"[\s、。,.!！?？「」]", "", text)
-    a = WAKE_A.search(t)
-    if not a:
+    """Whisper (base) hears a short "つくえ先生" in many ways: つくべ先生, 作り先生, くれせんせ...
+    So: "先生/せんせ" near the start of a short burst counts as a call. Returns what came after it
+    (a question said in the same breath), or None."""
+    t = re.sub(r"[\s、。,.!！?？「」()（）]", "", text)
+    b = WAKE_B.search(t)
+    if not b:
         return None
-    b = WAKE_B.search(t, a.end())
-    if not b or b.start() - a.end() > 2:
+    if b.start() > 5 and not WAKE_A.search(t[:b.start()]):
         return None
-    rest = t[b.end():].lstrip("いイー")       # "つくえせんせい、…" -> what came after the name
-    return rest
+    return t[b.end():].lstrip("いイー")
 
 class Ear:
     def __init__(self):
         self.sock = listen(EAR_PORT)
         self.sock.setblocking(False)
         self.stt = start_stt()
+        self.stt_q = start_stt(Q_MODEL) if os.path.exists(Q_MODEL) and Q_MODEL != MODEL else None
         self.mute_until = 0.0                # the teacher is talking: don't listen to her
         self.burst, self.quiet = bytearray(), 0.0
 
@@ -200,10 +203,12 @@ class Ear:
             event("ear", "heard_nothing")
             send(VOICE_PORT, "say", text="あれ、聞こえなかったよ。もう一回よんでね。", emo="sad")
         else:
+            if self.stt_q is not None and self.stt_q.poll() is not None:
+                self.stt_q = start_stt(Q_MODEL)
             if self.stt.poll() is not None:
                 self.stt = start_stt()
             t1, words = time.time(), lesson_words()
-            text = transcribe(self.stt, pcm, words)
+            text = transcribe(self.stt_q or self.stt, pcm, words)
             self.ask(text, how, t0, round(len(pcm) / 32000, 1), int((time.time() - t1) * 1000), words)
         self.poll_udp()                       # button presses made while busy are dropped
         self.flush()
