@@ -39,6 +39,21 @@ SYSTEM = (
 
 ctx = {"subject": "", "topic": ""}
 
+DAILY_LIMIT = int(cfg("AI_DAILY_LIMIT", "150"))   # cloud calls per day; past this the mock teacher answers
+_calls = {"day": "", "n": 0}
+
+def cloud_budget():
+    day = time.strftime("%Y-%m-%d")
+    if _calls["day"] != day:
+        _calls.update(day=day, n=0)
+    if _calls["n"] >= DAILY_LIMIT:
+        raise RuntimeError("daily limit reached (%d)" % DAILY_LIMIT)
+    _calls["n"] += 1
+
+def no_thinking(model):
+    """Short spoken replies: no extended thinking (it would eat max_tokens and add delay)."""
+    return {"type": "disabled"} if "haiku" in model else {"type": "between_tools"}
+
 def read_key():
     try:
         return open(KEY_FILE).read().strip()
@@ -79,7 +94,8 @@ def ask_cloud(prompt, img):
     content = [{"type": "text", "text": prompt}]
     if img:
         content.insert(0, {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": img}})
-    body = {"model": MODEL, "max_tokens": 300, "system": SYSTEM,
+    cloud_budget()
+    body = {"model": MODEL, "max_tokens": 400, "thinking": no_thinking(MODEL), "system": SYSTEM,
             "messages": [{"role": "user", "content": content}]}
     req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=json.dumps(body).encode(),
                                  headers={"content-type": "application/json", "x-api-key": key,
@@ -257,7 +273,8 @@ def ask_cloud_sys(prompt, system, max_tokens):
     key = read_key()
     if not key:
         raise RuntimeError("no api key")
-    body = {"model": MODEL, "max_tokens": max_tokens, "system": system,
+    cloud_budget()
+    body = {"model": MODEL, "max_tokens": max_tokens, "thinking": no_thinking(MODEL), "system": system,
             "messages": [{"role": "user", "content": prompt}]}
     req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=json.dumps(body).encode(),
                                  headers={"content-type": "application/json", "x-api-key": key,
