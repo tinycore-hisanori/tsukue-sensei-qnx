@@ -1,7 +1,7 @@
 # Tsukue-Sensei — a desk AI tutor that keeps teaching even when the AI is down
 
 **Category:** Robotics & Medical
-**Also entering:** Best Use of QNX-specific Technologies
+**Also entering:** Best Use of QNX-specific Technologies, Best Codelab/Tutorial ([UVC webcam driver on QNX 8.0](https://github.com/tinycore-hisanori/tsukue-sensei-qnx/blob/main/docs/codelab/uvc-webcam-on-qnx8.md))
 **Target:** Raspberry Pi 4 (8 GB), QNX SDP 8.0 (QNX Everywhere quick-start image), aarch64le
 **Repository:** https://github.com/tinycore-hisanori/tsukue-sensei-qnx (MIT)
 

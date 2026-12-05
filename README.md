@@ -52,6 +52,8 @@ It runs on a **Raspberry Pi 4 with QNX 8.0** and talks through an **M5Stack** fa
 
 Submission text: `docs/DEVPOST.md` (日本語: `docs/DEVPOST_ja.md`). Third-party licenses: `THIRD_PARTY_NOTICES.md`.
 
+**Codelab:** [Write a USB webcam driver for QNX 8.0 with libusbdi](docs/codelab/uvc-webcam-on-qnx8.md)
+
 ## Build (QNX SDP 8.0, aarch64le)
 
 - QNX version: SDP 8.0.0 (QNX Everywhere), target: Raspberry Pi 4 hardware, toolchain: `qcc -Vgcc_ntoaarch64le`
