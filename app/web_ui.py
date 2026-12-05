@@ -8,7 +8,7 @@ LAN only (no login yet) -- do not expose this port to the internet."""
 import html, json, os, time
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
-from common import send, event, cfg, listen, AI_PORT, UI_DIR, UI_PORT, VOICE_PORT, EAR_PORT
+from common import send, event, cfg, listen, AI_PORT, CAM_PORT, UI_DIR, UI_PORT, VOICE_PORT, EAR_PORT
 import threading
 
 PORT = int(cfg("WEB_PORT", "8080"))
@@ -310,7 +310,10 @@ class H(BaseHTTPRequestHandler):
             kind = parse_qs(u.query).get("kind", ["hint"])[0]
             if kind in ("hint", "analogy", "review"):
                 event("web", "help_pressed", button=kind)
-                send(AI_PORT, kind, reason="button")
+                if kind in ("hint", "review"):          # look at the notebook first (cam.py), then ask
+                    send(CAM_PORT, "snap", then=kind)
+                else:
+                    send(AI_PORT, kind, reason="button")
                 return self._send(200, b'{"ok":true}', "application/json")
         self._send(400, "bad request")
 

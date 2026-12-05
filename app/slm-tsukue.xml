@@ -19,9 +19,9 @@
     <SLM:args>/data/tsukue/app/lesson_sched.py</SLM:args>
     <SLM:repair>restart</SLM:repair>
   </SLM:component>
-  <SLM:component name="fake_sensor">
+  <SLM:component name="cam">
     <SLM:command>/usr/bin/python3</SLM:command>
-    <SLM:args>/data/tsukue/app/fake_sensor.py</SLM:args>
+    <SLM:args>/data/tsukue/app/cam.py</SLM:args>
     <SLM:repair>restart</SLM:repair>
   </SLM:component>
   <SLM:component name="ai_bridge">

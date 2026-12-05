@@ -8,6 +8,7 @@ AI_PORT = 5703       # ai_bridge requests
 UI_PORT = 5704       # button commands for the slide screen (next/prev/choice)
 VOICE_PORT = 5705    # face_link: things for the teacher to say
 EAR_PORT = 5706      # ear: "listen now" (push-to-talk)
+CAM_PORT = 5707      # cam: "snap" a photo of the notebook
 UI_DIR = "/data/tsukue/ui"
 
 _sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

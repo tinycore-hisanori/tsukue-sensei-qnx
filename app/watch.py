@@ -1,7 +1,7 @@
 """watch: detects stalls (pencil silent too long) and lost devices.
 Escalation: nudge -> suggest_hint -> report. Runs apart from the AI."""
 import json, os, time, socket
-from common import listen, event, send, cfg, WATCH_PORT, AI_PORT
+from common import listen, event, send, cfg, WATCH_PORT, AI_PORT, CAM_PORT
 
 STALL_SEC = float(cfg("STALL_SEC", "60"))     # silence before first nudge
 DEVICE_TIMEOUT = float(cfg("DEVICE_TIMEOUT", "10"))
@@ -43,5 +43,5 @@ while True:
     if state == "lesson" and level < len(LEVELS) and now - last_active > STALL_SEC * (level + 1):
         event("watch", "stall", action=LEVELS[level], silent_sec=round(now - last_active, 1))
         if LEVELS[level] == "suggest_hint":       # ask the AI teacher for a gentle hint
-            send(AI_PORT, "hint", reason="stall")
+            send(CAM_PORT, "snap", then="hint", reason="stall")   # photo of the notebook, then a hint
         level += 1
