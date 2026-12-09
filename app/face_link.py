@@ -167,6 +167,8 @@ def put(fd, text):
 def react(m):
     """Event -> (face, words to say)."""
     k = m.get("kind")
+    if k == "possess_say":                     # 憑依モード: the words come by VOICE_PORT, the face from here
+        return {"happy": "happy", "sad": "sad", "angry": "angry"}.get(m.get("emo"), "neutral"), None
     if k == "lesson_start":
         return "happy", f"{m.get('subject','')}をはじめるよ！"
     if k == "break_start":

@@ -15,7 +15,7 @@ lesson never waits on the network. Only standard-library Python is used
 Secrets: put the API key in /data/tsukue/secrets/anthropic_key (chmod 600).
 """
 import base64, json, os, time, urllib.request, urllib.error
-from common import listen, event, cfg, send, rt_priority, AI_PORT, VOICE_PORT
+from common import listen, event, cfg, send, rt_priority, possessed, AI_PORT, VOICE_PORT
 
 KEY_FILE = "/data/tsukue/secrets/anthropic_key"
 CA = "/etc/ssl/certs/cacert.pem"
@@ -315,6 +315,9 @@ while True:
         make_slides(m.get("subject") or ctx["subject"] or "社会", m.get("topic") or ctx["topic"] or "鎌倉幕府")
         continue
     if k not in ("hint", "analogy", "review", "voice"):
+        continue
+    if possessed():                         # 憑依モード: the parent answers, not the AI
+        event("ai", "ai_skip", req=k, why="possessed", text=m.get("text", ""))
         continue
     if k != "voice" and time.time() - last_req < 5:   # rate limit buttons; a spoken question always gets an answer
         continue

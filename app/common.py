@@ -55,3 +55,26 @@ def rt_priority(prio, policy="rr"):
         return f"{int(prio)}{policy[0]}"
     except OSError as e:
         return f"error: {e}"
+
+
+# ---- 憑依モード (a parent speaks through the teacher) ----
+POSSESS_FILE = UI_DIR + "/possess.json"
+POSSESS_IDLE = 600                      # seconds without a word from the parent -> the AI teacher is back
+
+def possessed():
+    """True while a parent is speaking through the teacher (the AI stays quiet)."""
+    import json, time
+    try:
+        with open(POSSESS_FILE) as f:
+            p = json.load(f)
+        return bool(p.get("on")) and time.time() < p.get("until", 0)
+    except (OSError, ValueError):
+        return False
+
+def set_possess(on, who="parent"):
+    import json, os, time
+    os.makedirs(UI_DIR, exist_ok=True)
+    tmp = POSSESS_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"on": bool(on), "until": time.time() + POSSESS_IDLE if on else 0, "who": who}, f)
+    os.replace(tmp, POSSESS_FILE)

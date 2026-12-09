@@ -8,7 +8,7 @@ LAN only (no login yet) -- do not expose this port to the internet."""
 import html, json, os, time
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
-from common import send, event, cfg, listen, AI_PORT, CAM_PORT, UI_DIR, UI_PORT, VOICE_PORT, EAR_PORT
+from common import send, event, cfg, listen, possessed, set_possess, AI_PORT, CAM_PORT, UI_DIR, UI_PORT, VOICE_PORT, EAR_PORT
 import threading
 
 PORT = int(cfg("WEB_PORT", "8080"))
@@ -158,6 +158,68 @@ def plan_page():
         source={"ai": "AIが作成", "rule": "学習指導要領の順番で自動作成"}.get(plan.get("source"), plan.get("source", "")),
         plan_rows=rows, today_rows=today)
 
+POSSESS = """<!doctype html><html lang="ja"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>つくえ先生 憑依モード</title>
+<style>
+body{font-family:sans-serif;margin:0;background:#f6f3ec;color:#333}
+header{padding:12px 16px;background:#2e7d5b;color:#fff;display:flex;justify-content:space-between;align-items:center}
+header.on{background:#b5462e}
+#sw{font-size:16px;padding:8px 14px;border:0;border-radius:18px;background:#fff;color:#333}
+#feed{padding:10px 12px 190px}
+.m{max-width:82%;margin:8px 0;padding:9px 12px;border-radius:14px;line-height:1.45;word-break:break-all}
+.kid{background:#fff;border:1px solid #ddd}
+.me{background:#d8f0e1;margin-left:auto}
+.ai{background:#eee;margin-left:auto;color:#666}
+.sys{font-size:12px;color:#888;text-align:center;max-width:100%}
+.t{font-size:11px;color:#999;display:block}
+form{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid #ddd;padding:10px}
+textarea{width:100%;box-sizing:border-box;font-size:18px;height:70px;border-radius:10px;border:1px solid #bbb;padding:8px}
+.emo{display:flex;gap:6px;margin:6px 0}
+.emo label{flex:1;text-align:center;padding:7px 0;border:1px solid #bbb;border-radius:10px;font-size:15px}
+.emo input{display:none}.emo input:checked+span{font-weight:bold;color:#b5462e}
+#go{width:100%;font-size:18px;padding:10px;border:0;border-radius:10px;background:#b5462e;color:#fff}
+.quick{display:flex;gap:6px;overflow-x:auto;margin-bottom:6px}
+.quick button{white-space:nowrap;font-size:14px;padding:6px 10px;border:1px solid #ccc;border-radius:14px;background:#fafafa}
+</style>
+<header id="hd"><b id="st">AI先生がしゃべっています</b><button id="sw">憑依する</button></header>
+<div id="feed"></div>
+<form id="f">
+ <div class="quick" id="qk"></div>
+ <textarea id="tx" placeholder="ここに書くと、先生の声でしゃべります（キーボードのマイクで音声入力もOK）"></textarea>
+ <div class="emo">
+  <label><input type="radio" name="emo" value="neutral" checked><span>ふつう</span></label>
+  <label><input type="radio" name="emo" value="happy"><span>うれしい</span></label>
+  <label><input type="radio" name="emo" value="sad"><span>かなしい</span></label>
+  <label><input type="radio" name="emo" value="angry"><span>おこる</span></label>
+ </div>
+ <button id="go">先生にしゃべらせる</button>
+</form>
+<script>
+let since=0,on=false;const mine=new Set();
+const Q=["がんばってるね！","いま何をしてるの？","あと5分で休けいだよ","よくできました！","ちょっと休もうか","おやつあるよ"];
+for(const q of Q){const b=document.createElement('button');b.type='button';b.textContent=q;b.onclick=()=>{tx.value=q};qk.appendChild(b)}
+function add(cls,txt,t){const d=document.createElement('div');d.className='m '+cls;
+ d.innerHTML='<span class="t">'+new Date(t*1000).toLocaleTimeString().slice(0,5)+'</span>';d.appendChild(document.createTextNode(txt));
+ feed.appendChild(d);window.scrollTo(0,document.body.scrollHeight)}
+function show(s){on=s;hd.className=s?'on':'';st.textContent=s?'憑依中：あなたが先生です':'AI先生がしゃべっています';sw.textContent=s?'AI先生にもどす':'憑依する'}
+async function poll(){try{const r=await fetch('/api/possess/feed?since='+since);const j=await r.json();show(j.on);
+ for(const e of j.events){since=Math.max(since,e.t);
+  if(e.kind=='heard')add('kid','👦 '+(e.text||'（聞き取れなかった）'),e.t);
+  else if(e.kind=='possess_say'){mine.add(e.text);add('me','🧑 '+e.text,e.t);}
+  else if(e.kind=='voice'&&!mine.has(e.text))add('ai','🤖 '+e.text,e.t);
+  else if(e.kind=='listening')add('sys','「つくえ先生」と呼ばれた',e.t);
+  else if(e.kind=='stall')add('sys','手が止まっている（'+e.action+'）',e.t);
+  else if(e.kind=='possess_on')add('sys','憑依しました',e.t);
+  else if(e.kind=='possess_off')add('sys','AI先生にもどりました',e.t);}
+}catch(x){} setTimeout(poll,1500)}
+sw.onclick=async()=>{await fetch('/api/possess?on='+(on?0:1),{method:'POST'});since=Math.max(0,since-1)};
+f.onsubmit=async ev=>{ev.preventDefault();const t=tx.value.trim();if(!t)return;
+ const emo=document.querySelector('input[name=emo]:checked').value;
+ await fetch('/api/possess/say',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'text='+encodeURIComponent(t)+'&emo='+emo});
+ tx.value=''};
+fetch('/api/possess/feed?since='+(Date.now()/1000-1800)).then(r=>r.json()).then(j=>{show(j.on)});since=Date.now()/1000-1800;poll();
+</script></html>"""
+
 def today_events():
     path = os.path.join(LOG_DIR, time.strftime("events-%Y%m%d.jsonl"))
     out = []
@@ -260,6 +322,13 @@ class H(BaseHTTPRequestHandler):
             self._send(200, plan_page())
         elif p == "/parent":
             self._send(200, parent_page())
+        elif p == "/possess":
+            self._send(200, POSSESS)
+        elif p == "/api/possess/feed":
+            since = float(parse_qs(urlparse(self.path).query).get("since", ["0"])[0] or 0)
+            kinds = ("heard", "possess_say", "voice", "listening", "stall", "possess_on", "possess_off")
+            evs = [e for e in today_events() if e.get("t", 0) > since and e.get("kind") in kinds]
+            self._send(200, json.dumps({"on": possessed(), "events": evs[-100:]}, ensure_ascii=False).encode(), "application/json")
         elif p == "/api/now":
             try:
                 self._send(200, open(os.path.join(UI_DIR, "now.json"), "rb").read(), "application/json")
@@ -284,6 +353,23 @@ class H(BaseHTTPRequestHandler):
             words = narration(slide_at(n))
             if words:                          # the teacher explains the slide; a new slide cuts the old talk
                 send(VOICE_PORT, "say", text=words, emo="neutral", replace=True)
+            return self._send(200, b'{"ok":true}', "application/json")
+        if u.path == "/api/possess":           # 憑依モード on/off
+            on = q.get("on", ["0"])[0] == "1"
+            set_possess(on)
+            event("web", "possess_on" if on else "possess_off")
+            return self._send(200, b'{"ok":true}', "application/json")
+        if u.path == "/api/possess/say":
+            n = int(self.headers.get("Content-Length", 0))
+            f = parse_qs(self.rfile.read(n).decode("utf-8"))
+            text = f.get("text", [""])[0].strip()[:200]
+            emo = f.get("emo", ["neutral"])[0]
+            if emo not in ("neutral", "happy", "sad", "angry"):
+                emo = "neutral"
+            if text:
+                set_possess(True)                # every word keeps the parent in control for 10 more minutes
+                event("web", "possess_say", text=text, emo=emo)
+                send(VOICE_PORT, "say", text=text, emo=emo, replace=True, parent=True)
             return self._send(200, b'{"ok":true}', "application/json")
         if u.path == "/api/listen":            # push-to-talk (M5Stack B button)
             send(EAR_PORT, "listen")

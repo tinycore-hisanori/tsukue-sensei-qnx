@@ -12,7 +12,7 @@ Then: record until the child stops talking -> whisper.cpp -> text -> ai_bridge "
 the answer is spoken by face_link. Restarted by SLM if it dies.
 """
 import array, json, os, queue, re, select, signal, socket, subprocess, threading, time
-from common import listen, send, event, cfg, rt_priority, EAR_PORT, AI_PORT, VOICE_PORT, UI_DIR
+from common import listen, send, event, cfg, rt_priority, possessed, EAR_PORT, AI_PORT, VOICE_PORT, UI_DIR
 
 D = "/data/tsukue"
 MIC_PRIO = int(cfg("MIC_PRIO", 22))         # capture: above everything but the voice stream (25)
@@ -186,8 +186,11 @@ class Ear:
         return bytes(pcm) if talking else b""
 
     def ask(self, text, how, t0, rec_sec, stt_ms, words):
+        p = possessed()
         event("ear", "heard", text=text, how=how, rec_sec=rec_sec, stt_ms=stt_ms,
-              total_ms=int((time.time() - t0) * 1000), lesson=words)
+              total_ms=int((time.time() - t0) * 1000), lesson=words, possessed=p)
+        if p:                                  # 憑依モード: the parent reads this on the phone and answers
+            return
         if text:
             send(VOICE_PORT, "say", text="うーん、ちょっと待ってね。", emo="neutral")
             send(AI_PORT, "voice", text=text)
