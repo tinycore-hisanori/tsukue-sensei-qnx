@@ -11,6 +11,8 @@
  *                                   0.5 s to stdout: "M <changed per-mille> <mean brightness>"
  *   usbcam -m FILE [-r FPS] [-f FRAME]  live mode: keep FILE = the newest JPEG (atomic rename) FPS times a
  *                                   second and print "J <bytes>" per frame (for a live view)
+ *   usbcam -y [-r FPS] [-f FRAME]  raw mode: stream YUY2 frames to stdout for an encoder: one text line
+ *                                   "Y <w> <h>\n", then w*h*2 bytes per frame (newest frame wins)
  *   options: -v VID -p PID (hex, default 1224 2a25)  -V verbose
  *            -f frame index of the MJPEG format (see -d; default: 640x480 if offered)
  *            -s frames to skip first (default 20)  -n count: save COUNT frames as FILE-1.jpg ...
@@ -223,7 +225,8 @@ static const char *out;
 static long pk_ok, pk_bad, frames_seen;
 static FILE *rawf;                             /* -R: dump raw URB buffers for analysis */
 
-static int watch, watch_w, watch_h;
+static int watch, watch_w, watch_h, yraw;     /* yraw: -y raw YUY2 to stdout */
+static uint8_t *ybuf; static int ypending;
 static const char *live;                       /* -m: live view file */
 static double live_fps = 6; static struct timespec live_t;
 static uint8_t prevmap[80 * 60]; static int have_prev;
@@ -267,6 +270,14 @@ static void finish_frame(void)
                 live_t = now;
                 printf("J %zu\n", flen); fflush(stdout);
             }
+        }
+        flen = 0; ferr = 0; return;
+    }
+    if (yraw) {                                /* hand the newest complete frame to the writer */
+        if (flen == (size_t)watch_w * watch_h * 2 && !ferr && !ypending) {
+            struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
+            double dt = (now.tv_sec - live_t.tv_sec) + (now.tv_nsec - live_t.tv_nsec) / 1e9;
+            if (dt >= 1.0 / live_fps) { live_t = now; memcpy(ybuf, frame, flen); ypending = 1; pthread_cond_signal(&cv); }
         }
         flen = 0; ferr = 0; return;
     }
@@ -355,7 +366,7 @@ static void submit(int i)
 int main(int argc, char **argv)
 {
     int dump = 0, want_frame = -1, c, timeout = 10;
-    while ((c = getopt(argc, argv, "dVv:p:f:s:n:o:t:u:k:R:wW:m:r:")) != -1) {
+    while ((c = getopt(argc, argv, "dVv:p:f:s:n:o:t:u:k:R:wW:m:r:y")) != -1) {
         switch (c) {
         case 'd': dump = 1; break;
         case 'V': verbose++; break;
@@ -367,6 +378,7 @@ int main(int argc, char **argv)
         case 'o': out = optarg; break;
         case 't': timeout = atoi(optarg); break;
         case 'w': watch = 1; break;
+        case 'y': watch = 1; yraw = 1; break;   /* YUY2 like watch mode, frames go to stdout */
         case 'm': live = optarg; break;
         case 'r': live_fps = atof(optarg); if (live_fps <= 0) live_fps = 1; break;
         case 'W': wthr = atoi(optarg); break;
@@ -431,6 +443,11 @@ int main(int argc, char **argv)
     if (!fr) for (int i = 0; i < nframes; i++) if (frames[i].fmt == use_fmt) { fr = &frames[i]; break; }
     if (!fr) { fprintf(stderr, "usbcam: no frame size\n"); return 2; }
     watch_w = fr->w; watch_h = fr->h;
+    if (yraw) {
+        ybuf = malloc((size_t)watch_w * watch_h * 2);
+        if (!ybuf) return 1;
+        printf("Y %d %d\n", watch_w, watch_h); fflush(stdout);
+    }
 
     if (inst.iface != (uint32_t)vs_if) {        /* attach owns one interface: take the streaming one */
         usbd_detach(dev);
@@ -489,6 +506,13 @@ int main(int argc, char **argv)
     while (!stop && (watch || live || time(NULL) - t0 < timeout)) {
         struct timespec w; clock_gettime(CLOCK_REALTIME, &w); w.tv_sec += 1;
         pthread_cond_timedwait(&cv, &mtx, &w);
+        if (yraw && ypending) {                /* write outside the lock: the USB callbacks keep running */
+            pthread_mutex_unlock(&mtx);
+            size_t n = (size_t)watch_w * watch_h * 2, off = 0;
+            while (off < n) { ssize_t k = write(1, ybuf + off, n - off); if (k <= 0) { stop = 1; break; } off += (size_t)k; }
+            pthread_mutex_lock(&mtx);
+            ypending = 0;
+        }
         if (verbose == 2) fprintf(stderr, "usbcam: packets ok %ld bad %ld frames %ld\n", pk_ok, pk_bad, frames_seen);
     }
     pthread_mutex_unlock(&mtx);

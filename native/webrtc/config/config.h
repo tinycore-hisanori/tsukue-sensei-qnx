@@ -1,0 +1,30 @@
+/* libsrtp config for QNX 8 aarch64le (OpenSSL backend) */
+#define CPU_RISC 1
+#define HAVE_ARPA_INET_H 1
+#define HAVE_INET_PTON 1
+#define HAVE_INT16_T 1
+#define HAVE_INT32_T 1
+#define HAVE_INT8_T 1
+#define HAVE_INTTYPES_H 1
+#define HAVE_NETINET_IN_H 1
+#define HAVE_STDINT_H 1
+#define HAVE_STDLIB_H 1
+#define HAVE_STRING_H 1
+#define HAVE_STRINGS_H 1
+#define HAVE_SYS_SOCKET_H 1
+#define HAVE_SYS_TYPES_H 1
+#define HAVE_UINT16_T 1
+#define HAVE_UINT32_T 1
+#define HAVE_UINT64_T 1
+#define HAVE_UINT8_T 1
+#define HAVE_UNISTD_H 1
+#define HAVE_USLEEP 1
+#define HAVE_GCM 1
+#define OPENSSL 1
+#define PACKAGE_STRING "libsrtp3 qnx"
+#define PACKAGE_VERSION "3.0"
+#define SIZEOF_UNSIGNED_LONG 8
+#define SIZEOF_UNSIGNED_LONG_LONG 8
+#define STDC_HEADERS 1
+#define HAVE_AES_192 1
+#define GCM 1

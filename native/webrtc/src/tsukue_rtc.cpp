@@ -1,0 +1,680 @@
+// tsukue_rtc — a small WebRTC video sender that runs natively on QNX 8 (Raspberry Pi 4).
+//
+//   usbcam -y -r 15 | tsukue_rtc [-p PORT] [-l ADDR] [-r FPS] [-b KBPS] [-P PRIO] [-H]
+//   tsukue_rtc -T 640x480 -H -l 0.0.0.0        test pattern, serves a test page on /
+//
+// The browser POSTs an SDP offer to /whep (WHEP style, offer must contain its ICE candidates),
+// we answer with H.264 and stream:  YUY2 frames → I420 → openh264 → RTP (FU-A) → SRTP → ICE.
+//   ICE: libjuice   DTLS: OpenSSL (we are the DTLS server, keys via "EXTRACTOR-dtls_srtp")
+//   SRTP: libsrtp   PLI / FIR from the browser force an IDR frame.
+// stdout keeps the same "M <changed per-mille> <luma>" motion lines as `usbcam -w`, plus
+// "R <state>" lines for the session, so cam.py can keep using the desk sensor while streaming.
+// The encoder thread runs at a QNX real-time priority (-P, default 12, round robin).
+
+#include <juice/juice.h>
+#include "srtp.h"
+#include <openssl/ssl.h>
+#include <openssl/err.h>
+#include <openssl/x509.h>
+#include <openssl/evp.h>
+#include <openssl/ec.h>
+#include <openssl/rand.h>
+#include "codec_api.h"
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <pthread.h>
+#include <sched.h>
+#include <signal.h>
+#include <unistd.h>
+#include <time.h>
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+// ---------------------------------------------------------------- options / logging
+static int g_port = 5709, g_fps = 15, g_kbps = 700, g_prio = 12, g_verbose = 0, g_test_page = 0;
+static std::string g_bind = "127.0.0.1";
+static int g_test_w = 0, g_test_h = 0;
+
+static void logf(const char *fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    fprintf(stderr, "tsukue_rtc: "); vfprintf(stderr, fmt, ap); fputc('\n', stderr);
+    va_end(ap);
+}
+static std::mutex g_out;
+static void outf(const char *fmt, ...) {          // line protocol on stdout for cam.py
+    std::lock_guard<std::mutex> l(g_out);
+    va_list ap; va_start(ap, fmt); vfprintf(stdout, fmt, ap); va_end(ap);
+    fputc('\n', stdout); fflush(stdout);
+}
+static double now_s() { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+
+// ---------------------------------------------------------------- frames
+static int W = 0, H = 0;
+static std::mutex g_fm; static std::condition_variable g_fcv;
+static std::vector<uint8_t> g_frame;              // newest YUY2 frame
+static uint64_t g_frame_no = 0;
+static std::atomic<bool> g_quit{false};
+
+static uint8_t g_prevmap[80 * 60]; static int g_have_prev;
+static long g_acc_changed, g_acc_luma, g_acc_n; static double g_acc_t0;
+static void motion(const uint8_t *yuy) {           // same math as usbcam -w (8x8 luma blocks)
+    int step = W / 80 > 8 ? W / 80 : 8;            // at most 80x60 blocks
+    int bw = W / step, bh = H / step, changed = 0; long lsum = 0;
+    if (bw > 80) bw = 80; if (bh > 60) bh = 60;
+    uint8_t map[80 * 60];
+    for (int by = 0; by < bh; by++)
+        for (int bx = 0; bx < bw; bx++) {
+            int sum = 0;
+            for (int y = 0; y < 8; y++) {
+                const uint8_t *row = yuy + ((size_t)(by * step + y) * W + bx * step) * 2;
+                for (int x = 0; x < 8; x++) sum += row[x * 2];
+            }
+            int v = sum / 64; map[by * bw + bx] = v; lsum += v;
+            if (g_have_prev && abs(v - g_prevmap[by * bw + bx]) > 12) changed++;
+        }
+    memcpy(g_prevmap, map, (size_t)bw * bh);
+    if (!g_have_prev) { g_have_prev = 1; g_acc_t0 = now_s(); return; }
+    g_acc_changed += changed * 1000L / (bw * bh); g_acc_luma += lsum / (bw * bh); g_acc_n++;
+    double t = now_s();
+    if (t - g_acc_t0 >= 0.5 && g_acc_n) {
+        outf("M %ld %ld", g_acc_changed / g_acc_n, g_acc_luma / g_acc_n);
+        g_acc_changed = g_acc_luma = g_acc_n = 0; g_acc_t0 = t;
+    }
+}
+
+static void publish(const uint8_t *yuy) {
+    std::lock_guard<std::mutex> l(g_fm);
+    memcpy(g_frame.data(), yuy, g_frame.size());
+    g_frame_no++;
+    g_fcv.notify_all();
+}
+
+static void stdin_reader() {                       // "Y w h\n" then w*h*2 bytes per frame
+    char line[64];
+    if (!fgets(line, sizeof line, stdin) || sscanf(line, "Y %d %d", &W, &H) != 2) {
+        logf("no YUY2 header on stdin"); g_quit = true; g_fcv.notify_all(); return;
+    }
+    std::vector<uint8_t> buf((size_t)W * H * 2);
+    { std::lock_guard<std::mutex> l(g_fm); g_frame.assign(buf.size(), 0); }
+    logf("camera %dx%d", W, H);
+    while (!g_quit) {
+        if (fread(buf.data(), 1, buf.size(), stdin) != buf.size()) break;
+        motion(buf.data());
+        publish(buf.data());
+    }
+    logf("camera stream ended"); g_quit = true; g_fcv.notify_all();
+}
+
+static void test_source() {                        // moving bars, so the decoder has motion
+    W = g_test_w; H = g_test_h;
+    std::vector<uint8_t> buf((size_t)W * H * 2);
+    { std::lock_guard<std::mutex> l(g_fm); g_frame.assign(buf.size(), 0); }
+    for (int n = 0; !g_quit; n++) {
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x += 2) {
+                uint8_t *p = &buf[((size_t)y * W + x) * 2];
+                int bar = ((x + n * 4) / 40) % 8;
+                uint8_t Y = 40 + bar * 25, U = (uint8_t)(128 + (bar & 1 ? 60 : -60)), V = (uint8_t)(128 + (bar & 2 ? 60 : -60));
+                if (abs(y - (n * 3) % H) < 6) { Y = 235; U = V = 128; }
+                p[0] = Y; p[1] = U; p[2] = Y; p[3] = V;
+            }
+        publish(buf.data());
+        usleep(1000000 / g_fps);
+    }
+}
+
+// ---------------------------------------------------------------- DTLS identity
+static SSL_CTX *g_ssl_ctx; static std::string g_fingerprint;
+
+static int verify_any(int, X509_STORE_CTX *) { return 1; }   // checked by fingerprint after the handshake
+
+static std::string fp_of(X509 *x) {
+    unsigned char md[EVP_MAX_MD_SIZE]; unsigned n = 0;
+    X509_digest(x, EVP_sha256(), md, &n);
+    std::string s; char b[4];
+    for (unsigned i = 0; i < n; i++) { snprintf(b, sizeof b, i ? ":%02X" : "%02X", md[i]); s += b; }
+    return s;
+}
+
+static bool make_identity() {
+    EVP_PKEY *pk = nullptr;
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+    pk = EVP_EC_gen("prime256v1");
+#else
+    EC_KEY *ec = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1);
+    EC_KEY_generate_key(ec); pk = EVP_PKEY_new(); EVP_PKEY_assign_EC_KEY(pk, ec);
+#endif
+    if (!pk) return false;
+    X509 *x = X509_new();
+    X509_set_version(x, 2);
+    uint32_t serial; RAND_bytes((unsigned char *)&serial, sizeof serial);
+    ASN1_INTEGER_set(X509_get_serialNumber(x), serial & 0x7fffffff);
+    X509_gmtime_adj(X509_getm_notBefore(x), -3600);
+    X509_gmtime_adj(X509_getm_notAfter(x), 30L * 24 * 3600);
+    X509_set_pubkey(x, pk);
+    X509_NAME *nm = X509_get_subject_name(x);
+    X509_NAME_add_entry_by_txt(nm, "CN", MBSTRING_ASC, (const unsigned char *)"tsukue-sensei", -1, -1, 0);
+    X509_set_issuer_name(x, nm);
+    if (!X509_sign(x, pk, EVP_sha256())) return false;
+    g_ssl_ctx = SSL_CTX_new(DTLS_server_method());
+    SSL_CTX_use_certificate(g_ssl_ctx, x);
+    SSL_CTX_use_PrivateKey(g_ssl_ctx, pk);
+    SSL_CTX_set_verify(g_ssl_ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, verify_any);
+    SSL_CTX_set_tlsext_use_srtp(g_ssl_ctx, "SRTP_AES128_CM_SHA1_80");
+    SSL_CTX_set_options(g_ssl_ctx, SSL_OP_NO_QUERY_MTU);
+    g_fingerprint = fp_of(x);
+    return true;
+}
+
+// ---------------------------------------------------------------- session
+struct Session {
+    juice_agent_t *agent = nullptr;
+    std::mutex m;                                  // guards ssl / srtp
+    SSL *ssl = nullptr; BIO *rbio = nullptr;
+    bool dtls_done = false, srtp_ready = false;
+    srtp_t tx = nullptr, rx = nullptr;
+    std::string remote_fp;
+    int pt = 102; uint32_t ssrc = 0; uint16_t seq = 0;
+    std::atomic<bool> want_idr{true}, dead{false};
+    std::mutex gm; std::condition_variable gcv; bool gathered = false;
+    double created = now_s();
+    long sent_pkts = 0, sent_bytes = 0;
+};
+static std::mutex g_sm; static std::shared_ptr<Session> g_sess;
+
+// The DTLS write side: every record OpenSSL writes goes out as one UDP datagram through ICE.
+static int bio_write(BIO *b, const char *in, int len) {
+    Session *s = (Session *)BIO_get_data(b);
+    if (s && s->agent) juice_send(s->agent, in, (size_t)len);
+    return len;
+}
+static long bio_ctrl(BIO *, int cmd, long, void *) {
+    switch (cmd) {
+    case BIO_CTRL_FLUSH: return 1;
+    case BIO_CTRL_DGRAM_QUERY_MTU: return 1200;
+    case BIO_CTRL_WPENDING: case BIO_CTRL_PENDING: return 0;
+    default: return 0;
+    }
+}
+static int bio_create(BIO *b) { BIO_set_init(b, 1); return 1; }
+static BIO_METHOD *g_bio_meth;
+
+static void setup_srtp(Session *s) {
+    unsigned char km[60];
+    if (SSL_export_keying_material(s->ssl, km, sizeof km, "EXTRACTOR-dtls_srtp", 19, nullptr, 0, 0) != 1) {
+        logf("keying material export failed"); s->dead = true; return;
+    }
+    unsigned char txk[30], rxk[30];                // we are the DTLS server: send with the server key
+    memcpy(rxk, km, 16); memcpy(rxk + 16, km + 32, 14);
+    memcpy(txk, km + 16, 16); memcpy(txk + 16, km + 46, 14);
+    srtp_policy_t p; memset(&p, 0, sizeof p);
+    srtp_crypto_policy_set_aes_cm_128_hmac_sha1_80(&p.rtp);
+    srtp_crypto_policy_set_aes_cm_128_hmac_sha1_80(&p.rtcp);
+    p.window_size = 1024; p.allow_repeat_tx = 1;
+    p.ssrc.type = ssrc_any_outbound; p.key = txk;
+    if (srtp_create(&s->tx, &p) != srtp_err_status_ok) { logf("srtp tx failed"); s->dead = true; return; }
+    p.ssrc.type = ssrc_any_inbound; p.key = rxk;
+    if (srtp_create(&s->rx, &p) != srtp_err_status_ok) { logf("srtp rx failed"); s->dead = true; return; }
+    s->srtp_ready = true; s->want_idr = true;
+    outf("R streaming");
+    logf("DTLS-SRTP ready (%s)", SSL_get_cipher(s->ssl));
+}
+
+static void handle_rtcp(Session *s, char *data, size_t size) {
+    int len = (int)size;
+    if (!s->srtp_ready || srtp_unprotect_rtcp(s->rx, data, &len) != srtp_err_status_ok) return;
+    const uint8_t *p = (const uint8_t *)data;
+    while (len >= 4) {                             // compound packet
+        int pt = p[1], fmt = p[0] & 0x1f, n = ((p[2] << 8) | p[3]) * 4 + 4;
+        if ((pt == 206 && (fmt == 1 || fmt == 4)) || pt == 192) {
+            if (!s->want_idr && g_verbose) logf("keyframe request (pt %d fmt %d)", pt, fmt);
+            s->want_idr = true;
+        }
+        if (n > len) break;
+        p += n; len -= n;
+    }
+}
+
+static void on_recv(juice_agent_t *, const char *data, size_t size, void *user) {
+    Session *s = (Session *)user;
+    if (!size) return;
+    uint8_t b = (uint8_t)data[0];
+    std::lock_guard<std::mutex> l(s->m);
+    if (b >= 20 && b <= 63) {                      // DTLS (RFC 7983 demultiplexing)
+        BIO_write(s->rbio, data, (int)size);
+        if (!s->dtls_done) {
+            int r = SSL_do_handshake(s->ssl);
+            if (r == 1) {
+                s->dtls_done = true;
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+                X509 *peer = SSL_get1_peer_certificate(s->ssl);
+#else
+                X509 *peer = SSL_get_peer_certificate(s->ssl);
+#endif
+                std::string fp = peer ? fp_of(peer) : "";
+                if (peer) X509_free(peer);
+                if (strcasecmp(fp.c_str(), s->remote_fp.c_str()) != 0) {
+                    logf("peer certificate does not match the offer fingerprint — dropping");
+                    s->dead = true; return;
+                }
+                setup_srtp(s);
+            } else {
+                int e = SSL_get_error(s->ssl, r);
+                if (e != SSL_ERROR_WANT_READ && e != SSL_ERROR_WANT_WRITE) {
+                    logf("DTLS handshake failed (%d)", e); ERR_print_errors_fp(stderr); s->dead = true;
+                }
+            }
+        } else {
+            char tmp[2048]; while (SSL_read(s->ssl, tmp, sizeof tmp) > 0) {}
+        }
+    } else if (b >= 128 && b <= 191 && size >= 2) {
+        uint8_t pt = (uint8_t)data[1] & 0x7f;
+        if (pt >= 64 && pt <= 95) {                // RTCP (rtcp-mux)
+            std::vector<char> tmp(data, data + size);
+            handle_rtcp(s, tmp.data(), size);
+        }
+    }
+}
+
+static void on_state(juice_agent_t *, juice_state_t st, void *user) {
+    Session *s = (Session *)user;
+    logf("ICE %s", juice_state_to_string(st));
+    if (st == JUICE_STATE_CONNECTED) outf("R connected");
+    if (st == JUICE_STATE_FAILED) { s->dead = true; outf("R failed"); }
+}
+static void on_gathered(juice_agent_t *, void *user) {
+    Session *s = (Session *)user;
+    std::lock_guard<std::mutex> l(s->gm); s->gathered = true; s->gcv.notify_all();
+}
+
+static void destroy(std::shared_ptr<Session> s) {
+    if (!s) return;
+    s->dead = true;
+    if (s->agent) { juice_destroy(s->agent); s->agent = nullptr; }
+    std::lock_guard<std::mutex> l(s->m);
+    if (s->ssl) { SSL_free(s->ssl); s->ssl = nullptr; }
+    if (s->tx) srtp_dealloc(s->tx);
+    if (s->rx) srtp_dealloc(s->rx);
+    s->tx = s->rx = nullptr; s->srtp_ready = false;
+}
+
+// ---------------------------------------------------------------- SDP
+static std::vector<std::string> lines_of(const std::string &sdp) {
+    std::vector<std::string> v; std::istringstream is(sdp); std::string l;
+    while (std::getline(is, l)) { if (!l.empty() && l.back() == '\r') l.pop_back(); if (!l.empty()) v.push_back(l); }
+    return v;
+}
+static bool starts(const std::string &s, const char *p) { return s.compare(0, strlen(p), p) == 0; }
+
+struct MSection { std::string type, proto, fmts, mid; std::vector<std::string> attrs; };
+
+static std::string make_answer(std::shared_ptr<Session> s, const std::string &offer, std::string &err) {
+    auto L = lines_of(offer);
+    std::vector<MSection> ms; std::string ufrag, pwd, fp; std::vector<std::string> cands;
+    for (auto &l : L) {
+        if (starts(l, "m=")) {
+            MSection m; std::istringstream is(l.substr(2)); std::string port;
+            is >> m.type >> port >> m.proto; std::getline(is, m.fmts);
+            if (!m.fmts.empty() && m.fmts[0] == ' ') m.fmts.erase(0, 1);
+            ms.push_back(m); continue;
+        }
+        if (starts(l, "a=ice-ufrag:")) ufrag = l.substr(12);
+        else if (starts(l, "a=ice-pwd:")) pwd = l.substr(10);
+        else if (starts(l, "a=fingerprint:sha-256 ")) fp = l.substr(22);
+        else if (starts(l, "a=candidate:") && l.find(".local ") == std::string::npos) cands.push_back(l);
+        if (!ms.empty()) { if (starts(l, "a=mid:")) ms.back().mid = l.substr(6); ms.back().attrs.push_back(l); }
+    }
+    if (ufrag.empty() || pwd.empty() || fp.empty()) { err = "offer lacks ICE credentials or a sha-256 fingerprint"; return ""; }
+    s->remote_fp = fp;
+    int vi = -1, pt = -1, best = -1;              // choose H.264 packetization-mode=1, prefer baseline 42e01f
+    for (size_t i = 0; i < ms.size() && vi < 0; i++) {
+        if (ms[i].type != "video") continue;
+        std::vector<int> h264;
+        for (auto &a : ms[i].attrs) {
+            int p; char codec[32];
+            if (sscanf(a.c_str(), "a=rtpmap:%d %31[^/]", &p, codec) == 2 && !strcasecmp(codec, "H264")) h264.push_back(p);
+        }
+        for (int p : h264) {
+            std::string fm;
+            for (auto &a : ms[i].attrs) if (starts(a, ("a=fmtp:" + std::to_string(p) + " ").c_str())) fm = a;
+            if (fm.find("packetization-mode=1") == std::string::npos) continue;
+            int score = fm.find("profile-level-id=42e01f") != std::string::npos ? 3
+                      : fm.find("profile-level-id=42") != std::string::npos ? 2 : 1;
+            if (score > best) { best = score; pt = p; }
+        }
+        if (pt >= 0) vi = (int)i;
+    }
+    if (vi < 0) { err = "no H.264 (packetization-mode=1) video in the offer"; return ""; }
+    s->pt = pt;
+
+    std::string rsdp = "a=ice-ufrag:" + ufrag + "\r\na=ice-pwd:" + pwd + "\r\n";
+    for (auto &c : cands) rsdp += c + "\r\n";
+    juice_set_remote_description(s->agent, rsdp.c_str());
+    juice_gather_candidates(s->agent);
+    { std::unique_lock<std::mutex> l(s->gm); s->gcv.wait_for(l, std::chrono::seconds(3), [&] { return s->gathered; }); }
+    char local[4096];
+    if (juice_get_local_description(s->agent, local, sizeof local) < 0) { err = "ICE gathering failed"; return ""; }
+    std::string ice;                                // keep only the attribute lines
+    for (auto &l : lines_of(local)) if (starts(l, "a=")) ice += l + "\r\n";
+
+    std::string mid = ms[vi].mid.empty() ? "0" : ms[vi].mid;
+    std::string a = "v=0\r\no=tsukue " + std::to_string((unsigned)time(nullptr)) + " 2 IN IP4 127.0.0.1\r\ns=tsukue-sensei\r\nt=0 0\r\n";
+    a += "a=group:BUNDLE " + mid + "\r\na=msid-semantic: WMS tsukue\r\n";
+    for (size_t i = 0; i < ms.size(); i++) {
+        if ((int)i != vi) {                         // everything else (audio, data) is rejected for now
+            a += "m=" + ms[i].type + " 0 " + ms[i].proto + " " + ms[i].fmts + "\r\nc=IN IP4 0.0.0.0\r\n";
+            if (!ms[i].mid.empty()) a += "a=mid:" + ms[i].mid + "\r\n";
+            a += "a=inactive\r\n";
+            continue;
+        }
+        std::string P = std::to_string(pt), S = std::to_string(s->ssrc);
+        a += "m=video 9 UDP/TLS/RTP/SAVPF " + P + "\r\nc=IN IP4 0.0.0.0\r\n";
+        a += "a=mid:" + mid + "\r\na=sendonly\r\na=rtcp-mux\r\n";
+        a += "a=rtpmap:" + P + " H264/90000\r\n";
+        a += "a=fmtp:" + P + " level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\n";
+        a += "a=rtcp-fb:" + P + " nack pli\r\na=rtcp-fb:" + P + " ccm fir\r\n";
+        a += "a=setup:passive\r\na=fingerprint:sha-256 " + g_fingerprint + "\r\n";
+        a += ice;
+        a += "a=msid:tsukue desk\r\n";
+        a += "a=ssrc:" + S + " cname:tsukue-sensei\r\na=ssrc:" + S + " msid:tsukue desk\r\n";
+    }
+    return a;
+}
+
+static std::shared_ptr<Session> new_session(const std::string &offer, std::string &answer, std::string &err) {
+    auto s = std::make_shared<Session>();
+    RAND_bytes((unsigned char *)&s->ssrc, 4); RAND_bytes((unsigned char *)&s->seq, 2);
+    juice_config_t cfg; memset(&cfg, 0, sizeof cfg);
+    cfg.local_port_range_begin = 50000; cfg.local_port_range_end = 50099;
+    cfg.cb_state_changed = on_state; cfg.cb_gathering_done = on_gathered; cfg.cb_recv = on_recv;
+    cfg.user_ptr = s.get();
+    s->agent = juice_create(&cfg);
+    if (!s->agent) { err = "juice_create failed"; return nullptr; }
+    s->ssl = SSL_new(g_ssl_ctx);
+    s->rbio = BIO_new(BIO_s_mem()); BIO_set_mem_eof_return(s->rbio, -1);
+    BIO *wb = BIO_new(g_bio_meth); BIO_set_data(wb, s.get());
+    SSL_set_bio(s->ssl, s->rbio, wb);
+    SSL_set_mtu(s->ssl, 1200); DTLS_set_link_mtu(s->ssl, 1200);
+    SSL_set_accept_state(s->ssl);
+    answer = make_answer(s, offer, err);
+    if (answer.empty()) { destroy(s); return nullptr; }
+    return s;
+}
+
+// ---------------------------------------------------------------- RTP / H.264
+static void send_rtp(Session *s, const uint8_t *payload, size_t n, bool marker, uint32_t ts,
+                     const uint8_t *pre = nullptr, size_t pren = 0) {
+    uint8_t pkt[1500 + SRTP_MAX_TRAILER_LEN];
+    pkt[0] = 0x80; pkt[1] = (uint8_t)((marker ? 0x80 : 0) | s->pt);
+    uint16_t sq = s->seq++;
+    pkt[2] = sq >> 8; pkt[3] = sq & 0xff;
+    pkt[4] = ts >> 24; pkt[5] = ts >> 16; pkt[6] = ts >> 8; pkt[7] = ts;
+    pkt[8] = s->ssrc >> 24; pkt[9] = s->ssrc >> 16; pkt[10] = s->ssrc >> 8; pkt[11] = s->ssrc;
+    size_t len = 12;
+    if (pren) { memcpy(pkt + len, pre, pren); len += pren; }
+    memcpy(pkt + len, payload, n); len += n;
+    int plen = (int)len;
+    std::lock_guard<std::mutex> l(s->m);
+    if (!s->srtp_ready || s->dead) return;
+    if (srtp_protect(s->tx, pkt, &plen) != srtp_err_status_ok) return;
+    juice_send(s->agent, (const char *)pkt, (size_t)plen);
+    s->sent_pkts++; s->sent_bytes += plen;
+}
+
+static void send_nal(Session *s, const uint8_t *nal, size_t n, bool last, uint32_t ts) {
+    const size_t MAXP = 1150;
+    if (n <= MAXP) { send_rtp(s, nal, n, last, ts); return; }
+    uint8_t fu[2] = { (uint8_t)((nal[0] & 0xe0) | 28), (uint8_t)(nal[0] & 0x1f) };   // FU-A
+    const uint8_t *p = nal + 1; size_t left = n - 1; bool first = true;
+    while (left) {
+        size_t k = left > MAXP - 2 ? MAXP - 2 : left;
+        uint8_t h[2] = { fu[0], (uint8_t)(fu[1] | (first ? 0x80 : 0) | (k == left ? 0x40 : 0)) };
+        send_rtp(s, p, k, last && k == left, ts, h, 2);
+        p += k; left -= k; first = false;
+    }
+}
+
+static void set_rt(int prio) {
+    sched_param sp; memset(&sp, 0, sizeof sp); sp.sched_priority = prio;
+    int r = pthread_setschedparam(pthread_self(), SCHED_RR, &sp);
+    if (r) logf("could not set priority %d: %s", prio, strerror(r));
+}
+
+static void encoder_loop() {
+    set_rt(g_prio);
+    ISVCEncoder *enc = nullptr; int enc_w = 0, enc_h = 0;
+    std::vector<uint8_t> yuy, i420;
+    uint64_t last_no = 0; double t0 = now_s(), last_stat = t0, next_t = 0;
+    long frames = 0;
+    while (!g_quit) {
+        {
+            std::unique_lock<std::mutex> l(g_fm);
+            g_fcv.wait_for(l, std::chrono::milliseconds(500), [&] { return g_quit || g_frame_no != last_no; });
+            if (g_quit) break;
+            if (g_frame_no == last_no) continue;
+            last_no = g_frame_no; yuy = g_frame;
+        }
+        std::shared_ptr<Session> s;
+        { std::lock_guard<std::mutex> l(g_sm); s = g_sess; }
+        if (!s || !s->srtp_ready || s->dead) continue;
+        double t = now_s();
+        if (t < next_t) continue;                   // frame-rate cap
+        next_t = (next_t && t - next_t < 0.5 ? next_t : t) + 1.0 / g_fps;
+
+        if (!enc || enc_w != W || enc_h != H) {
+            if (enc) { enc->Uninitialize(); WelsDestroySVCEncoder(enc); enc = nullptr; }
+            if (WelsCreateSVCEncoder(&enc) || !enc) { logf("openh264 create failed"); g_quit = true; break; }
+            SEncParamExt p; enc->GetDefaultParams(&p);
+            p.iUsageType = CAMERA_VIDEO_REAL_TIME;
+            p.iPicWidth = W; p.iPicHeight = H;
+            p.iTargetBitrate = g_kbps * 1000; p.iMaxBitrate = g_kbps * 1500;
+            p.iRCMode = RC_BITRATE_MODE; p.fMaxFrameRate = (float)g_fps;
+            p.iSpatialLayerNum = 1; p.iTemporalLayerNum = 1;
+            p.iMultipleThreadIdc = 1; p.bEnableFrameSkip = true;
+            p.uiIntraPeriod = (unsigned)g_fps * 4;  // a fresh IDR every 4 s, in case a PLI is lost
+            p.eSpsPpsIdStrategy = CONSTANT_ID; p.bPrefixNalAddingCtrl = false;
+            p.bEnableDenoise = false; p.bEnableBackgroundDetection = true; p.bEnableAdaptiveQuant = true;
+            p.bEnableLongTermReference = false; p.iEntropyCodingModeFlag = 0;
+            SSpatialLayerConfig &sl = p.sSpatialLayers[0];
+            sl.iVideoWidth = W; sl.iVideoHeight = H; sl.fFrameRate = (float)g_fps;
+            sl.iSpatialBitrate = p.iTargetBitrate; sl.iMaxSpatialBitrate = p.iMaxBitrate;
+            sl.uiProfileIdc = PRO_BASELINE;
+            sl.sSliceArgument.uiSliceMode = SM_SINGLE_SLICE;
+            if (enc->InitializeExt(&p) != 0) { logf("openh264 init failed (%dx%d)", W, H); g_quit = true; break; }
+            int fmt = videoFormatI420; enc->SetOption(ENCODER_OPTION_DATAFORMAT, &fmt);
+            enc_w = W; enc_h = H; i420.assign((size_t)W * H * 3 / 2, 0);
+            logf("openh264 %dx%d %d fps %d kbps, encoder prio %d", W, H, g_fps, g_kbps, g_prio);
+        }
+        // YUY2 → I420 (chroma averaged over two rows)
+        uint8_t *Y = i420.data(), *U = Y + W * H, *V = U + W * H / 4;
+        for (int y = 0; y < H; y++) {
+            const uint8_t *r = &yuy[(size_t)y * W * 2];
+            for (int x = 0; x < W; x++) Y[y * W + x] = r[x * 2];
+            if (y & 1) continue;
+            const uint8_t *r2 = y + 1 < H ? r + W * 2 : r;
+            for (int x = 0; x < W / 2; x++) {
+                U[(y / 2) * (W / 2) + x] = (uint8_t)((r[x * 4 + 1] + r2[x * 4 + 1] + 1) / 2);
+                V[(y / 2) * (W / 2) + x] = (uint8_t)((r[x * 4 + 3] + r2[x * 4 + 3] + 1) / 2);
+            }
+        }
+        if (s->want_idr.exchange(false)) enc->ForceIntraFrame(true);
+        SSourcePicture pic; memset(&pic, 0, sizeof pic);
+        pic.iColorFormat = videoFormatI420; pic.iPicWidth = W; pic.iPicHeight = H;
+        pic.iStride[0] = W; pic.iStride[1] = pic.iStride[2] = W / 2;
+        pic.pData[0] = Y; pic.pData[1] = U; pic.pData[2] = V;
+        pic.uiTimeStamp = (long long)((t - t0) * 1000);
+        SFrameBSInfo info; memset(&info, 0, sizeof info);
+        if (enc->EncodeFrame(&pic, &info) != cmResultSuccess || info.eFrameType == videoFrameTypeSkip) continue;
+        uint32_t ts = (uint32_t)((t - t0) * 90000.0);
+        std::vector<std::pair<const uint8_t *, size_t>> nals;
+        for (int i = 0; i < info.iLayerNum; i++) {
+            SLayerBSInfo &L = info.sLayerInfo[i];
+            const uint8_t *p = L.pBsBuf;
+            for (int j = 0; j < L.iNalCount; j++) {
+                size_t len = (size_t)L.pNalLengthInByte[j]; const uint8_t *n = p;
+                size_t sc = (len > 4 && !n[0] && !n[1] && !n[2] && n[3] == 1) ? 4 : (len > 3 && !n[0] && !n[1] && n[2] == 1) ? 3 : 0;
+                nals.push_back({ n + sc, len - sc });
+                p += len;
+            }
+        }
+        for (size_t k = 0; k < nals.size(); k++) send_nal(s.get(), nals[k].first, nals[k].second, k + 1 == nals.size(), ts);
+        frames++;
+        if (t - last_stat >= 10) {
+            logf("sent %ld frames, %ld pkts, %.0f kbps", frames, s->sent_pkts, s->sent_bytes * 8 / 1000.0 / (t - last_stat));
+            s->sent_bytes = 0; last_stat = t;
+        }
+    }
+    if (enc) { enc->Uninitialize(); WelsDestroySVCEncoder(enc); }
+}
+
+// DTLS retransmission timer and session housekeeping.
+static void timer_loop() {
+    while (!g_quit) {
+        usleep(50000);
+        std::shared_ptr<Session> s;
+        { std::lock_guard<std::mutex> l(g_sm); s = g_sess; }
+        if (!s) continue;
+        {
+            std::lock_guard<std::mutex> l(s->m);
+            if (s->ssl && !s->dtls_done && !s->dead) DTLSv1_handle_timeout(s->ssl);
+        }
+        if (s->dead || (!s->srtp_ready && now_s() - s->created > 30)) {
+            logf("session closed");
+            outf("R closed");
+            { std::lock_guard<std::mutex> l(g_sm); if (g_sess == s) g_sess.reset(); }
+            destroy(s);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- HTTP (WHEP)
+static const char *TEST_PAGE =
+    "<!doctype html><meta name=viewport content='width=device-width'><title>tsukue_rtc</title>"
+    "<body style='margin:0;background:#111;color:#ccc;font:14px sans-serif'>"
+    "<video id=v autoplay playsinline muted controls style='width:100%;background:#000'></video>"
+    "<pre id=log style='padding:8px'></pre><script>"
+    "const log=m=>document.getElementById('log').textContent+=m+'\\n';"
+    "(async()=>{const pc=new RTCPeerConnection();pc.addTransceiver('video',{direction:'recvonly'});"
+    "pc.ontrack=e=>{v.srcObject=e.streams[0]||new MediaStream([e.track]);log('track')};"
+    "pc.oniceconnectionstatechange=()=>log('ice '+pc.iceConnectionState);"
+    "pc.onconnectionstatechange=()=>log('pc '+pc.connectionState);"
+    "await pc.setLocalDescription(await pc.createOffer());"
+    "await new Promise(r=>{if(pc.iceGatheringState=='complete')return r();"
+    "pc.onicegatheringstatechange=()=>pc.iceGatheringState=='complete'&&r();setTimeout(r,1500)});"
+    "const t0=performance.now();const res=await fetch('whep',{method:'POST',headers:{'Content-Type':'application/sdp'},body:pc.localDescription.sdp});"
+    "if(!res.ok){log('whep '+res.status+' '+await res.text());return}"
+    "await pc.setRemoteDescription({type:'answer',sdp:await res.text()});log('answer in '+Math.round(performance.now()-t0)+' ms');"
+    "setInterval(async()=>{(await pc.getStats()).forEach(s=>{if(s.type=='inbound-rtp'&&s.kind=='video')"
+    "document.title=s.framesDecoded+' frames, '+(s.framesPerSecond||0)+' fps'})},1000)})();"
+    "</script>";
+
+static void reply(int fd, const char *status, const char *ctype, const std::string &body, const char *extra = "") {
+    std::string h = std::string("HTTP/1.1 ") + status + "\r\nContent-Type: " + ctype +
+                    "\r\nContent-Length: " + std::to_string(body.size()) + "\r\nCache-Control: no-store\r\n" + extra +
+                    "Connection: close\r\n\r\n";
+    h += body;
+    for (size_t off = 0; off < h.size();) { ssize_t k = write(fd, h.data() + off, h.size() - off); if (k <= 0) break; off += k; }
+}
+
+static void http_client(int fd) {
+    std::string req; char buf[4096]; size_t hend = std::string::npos; size_t clen = 0;
+    timeval tv{5, 0}; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    while (true) {
+        ssize_t k = read(fd, buf, sizeof buf);
+        if (k <= 0) break;
+        req.append(buf, k);
+        if (hend == std::string::npos && (hend = req.find("\r\n\r\n")) != std::string::npos) {
+            std::string lower = req.substr(0, hend);
+            for (auto &c : lower) c = (char)tolower(c);
+            size_t p = lower.find("content-length:");
+            if (p != std::string::npos) clen = strtoul(lower.c_str() + p + 15, nullptr, 10);
+        }
+        if (hend != std::string::npos && req.size() >= hend + 4 + clen) break;
+        if (req.size() > 65536) break;
+    }
+    if (hend == std::string::npos) { close(fd); return; }
+    std::string method = req.substr(0, req.find(' '));
+    size_t ps = req.find(' ') + 1; std::string path = req.substr(ps, req.find(' ', ps) - ps);
+    std::string body = req.substr(hend + 4);
+    if (method == "GET" && path == "/" && g_test_page) reply(fd, "200 OK", "text/html; charset=utf-8", TEST_PAGE);
+    else if (method == "POST" && path == "/whep") {
+        if (!W) { reply(fd, "503 Service Unavailable", "text/plain", "no camera frames yet\n"); close(fd); return; }
+        std::shared_ptr<Session> old;
+        { std::lock_guard<std::mutex> l(g_sm); old = g_sess; g_sess.reset(); }
+        destroy(old);                               // one viewer at a time: the newest one wins
+        std::string answer, err;
+        auto s = new_session(body, answer, err);
+        if (!s) { logf("offer rejected: %s", err.c_str()); reply(fd, "400 Bad Request", "text/plain", err + "\n"); close(fd); return; }
+        { std::lock_guard<std::mutex> l(g_sm); g_sess = s; }
+        outf("R offer");
+        reply(fd, "201 Created", "application/sdp", answer, "Location: whep/session\r\n");
+    } else if (method == "DELETE") {
+        std::shared_ptr<Session> old;
+        { std::lock_guard<std::mutex> l(g_sm); old = g_sess; g_sess.reset(); }
+        destroy(old); outf("R closed");
+        reply(fd, "200 OK", "text/plain", "bye\n");
+    } else reply(fd, "404 Not Found", "text/plain", "not found\n");
+    close(fd);
+}
+
+static void on_signal(int) { g_quit = true; }
+
+int main(int argc, char **argv) {
+    int c;
+    while ((c = getopt(argc, argv, "p:l:r:b:P:T:Hv")) != -1) {
+        switch (c) {
+        case 'p': g_port = atoi(optarg); break;
+        case 'l': g_bind = optarg; break;
+        case 'r': g_fps = atoi(optarg); if (g_fps < 1) g_fps = 1; if (g_fps > 30) g_fps = 30; break;
+        case 'b': g_kbps = atoi(optarg); break;
+        case 'P': g_prio = atoi(optarg); break;
+        case 'T': if (sscanf(optarg, "%dx%d", &g_test_w, &g_test_h) != 2) g_test_w = 0; break;
+        case 'H': g_test_page = 1; break;
+        case 'v': g_verbose++; break;
+        default:
+            fprintf(stderr, "usage: usbcam -y | tsukue_rtc [-p port] [-l bind] [-r fps] [-b kbps] [-P prio] [-T WxH] [-H] [-v]\n");
+            return 1;
+        }
+    }
+    signal(SIGPIPE, SIG_IGN); signal(SIGINT, on_signal); signal(SIGTERM, on_signal);
+    juice_set_log_level(g_verbose > 1 ? JUICE_LOG_LEVEL_DEBUG : JUICE_LOG_LEVEL_WARN);
+    if (srtp_init() != srtp_err_status_ok) { logf("srtp_init failed"); return 1; }
+    g_bio_meth = BIO_meth_new(BIO_TYPE_SOURCE_SINK | BIO_get_new_index(), "juice-dgram");
+    BIO_meth_set_write(g_bio_meth, bio_write); BIO_meth_set_ctrl(g_bio_meth, bio_ctrl); BIO_meth_set_create(g_bio_meth, bio_create);
+    if (!make_identity()) { logf("could not create the DTLS certificate"); return 1; }
+
+    int ls = socket(AF_INET, SOCK_STREAM, 0), one = 1;
+    setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    sockaddr_in sa; memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET; sa.sin_port = htons(g_port); inet_pton(AF_INET, g_bind.c_str(), &sa.sin_addr);
+    if (bind(ls, (sockaddr *)&sa, sizeof sa) || listen(ls, 8)) { logf("cannot listen on %s:%d: %s", g_bind.c_str(), g_port, strerror(errno)); return 1; }
+    logf("WHEP on http://%s:%d/whep  (fingerprint %.23s…)", g_bind.c_str(), g_port, g_fingerprint.c_str());
+
+    std::thread src(g_test_w ? test_source : stdin_reader);
+    std::thread enc(encoder_loop), tim(timer_loop);
+    while (!g_quit) {
+        fd_set rf; FD_ZERO(&rf); FD_SET(ls, &rf);
+        timeval tv{0, 300000};
+        if (select(ls + 1, &rf, nullptr, nullptr, &tv) <= 0) continue;
+        int fd = accept(ls, nullptr, nullptr);
+        if (fd >= 0) http_client(fd);
+    }
+    g_fcv.notify_all();
+    { std::shared_ptr<Session> s; { std::lock_guard<std::mutex> l(g_sm); s = g_sess; g_sess.reset(); } destroy(s); }
+    enc.join(); tim.join();
+    src.detach();                                    // may be blocked in fread on stdin
+    return 0;
+}
