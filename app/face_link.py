@@ -276,6 +276,7 @@ def run():
     face = "neutral"
     put(fd, f"C {face_color()}")
     put(fd, "F neutral")
+    put(fd, "I")                              # which firmware is on the M5Stack? (old firmware: no answer)
     while True:
         r, _, _ = select.select([fd], [], [], 0.05)
         if r:
@@ -286,15 +287,20 @@ def run():
             while b"\n" in buf:
                 raw, buf = buf.split(b"\n", 1)
                 s = raw.decode(errors="replace").strip()
-                if s in ("H", "R"):
+                if s == "H" or s == "R" or s.startswith("R "):
                     last_beat = time.time()
                     if lost:
                         lost = False
                         event("face", "device_back", dev="m5face")
-                    if s == "R":
-                        event("face", "face_ready")
+                    if s.startswith("R"):           # (re)booted; new firmware says its version: "R 2026-12-09b"
+                        event("face", "face_ready", version=s[2:] or "old")
+                        put(fd, f"C {face_color()}")
                         put(fd, "F " + face)
+                        put(fd, "I")
                         pcm = None
+                elif s.startswith("I m5face"):
+                    last_beat = time.time()
+                    event("face", "m5_version", info=s[9:])
                 elif s == "K":
                     credit += 1
                     k_at = time.monotonic()

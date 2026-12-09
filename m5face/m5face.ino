@@ -7,9 +7,12 @@
 //   V <0-255>                                  音量
 //   C <0-5>                                    顔の色 (0 しろ/くろ 1 さくら 2 そら 3 もり 4 たいよう 5 ロボ)
 //   P                                          生存確認 (返事は H)
+//   I                                          版の問い合わせ (返事は I m5face <版> <ビルド日時>)
+//   R                                          M5Stack を再起動
 //   A <バイト数>\n <生データ>                   声: 16kHz / 16bit / モノラル の PCM。受け取ったら K を返す
 // M5 -> Pi
-//   R            起動した
+//   R <版>       起動した (起動から3秒は吹き出しにも版を出す)
+//   I m5face ..  版 (I への返事)
 //   B A|B|C      ボタンが押された
 //   H            1秒ごとの心拍
 //   K            声のかたまりを1つ受け取って再生待ちに積んだ
@@ -23,6 +26,7 @@
 using namespace m5avatar;
 Avatar avatar;
 
+#define M5FACE_VERSION "2026-12-09b"         // 書き換えたら上げる。Pi のログ (m5_version) と画面で確認できる
 static const uint32_t BAUD = 921600;
 static const uint32_t RATE = 16000;          // 声のサンプリング周波数
 static const int NBUF = 4;                   // 受信バッファの数 (再生中1 + 待ち1 + 受信中1 + 予備1)
@@ -74,6 +78,7 @@ void handle(const String &cmd) {
   else if (c == 'V') M5.Speaker.setVolume(arg.toInt());
   else if (c == 'C') setColor(arg.toInt());
   else if (c == 'P') Serial.println("H");
+  else if (c == 'I') Serial.println("I m5face " M5FACE_VERSION " " __DATE__ " " __TIME__);
   else if (c == 'R') { Serial.println("R"); Serial.flush(); delay(50); ESP.restart(); }   // Pi asks for a clean start (speaker stuck etc.)
   else if (c == 'A') {
     aWant = arg.toInt();
@@ -110,7 +115,9 @@ void setup() {
   avatar.init();
   avatar.setSpeechFont(&fonts::efontJA_16);
   avatar.setExpression(Expression::Neutral);
-  Serial.println("R");
+  avatar.setSpeechText("v" M5FACE_VERSION);       // 書き込んだ版がひと目でわかる
+  clearAt = millis() + 3000;
+  Serial.println("R " M5FACE_VERSION);
 }
 
 void loop() {
