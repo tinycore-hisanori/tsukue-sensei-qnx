@@ -13,6 +13,8 @@
  *                                   second and print "J <bytes>" per frame (for a live view)
  *   usbcam -y [-r FPS] [-f FRAME]  raw mode: stream YUY2 frames to stdout for an encoder: one text line
  *                                   "Y <w> <h>\n", then w*h*2 bytes per frame (newest frame wins)
+ *   usbcam -Y [-r FPS] [-f FRAME]  MJPEG to stdout: "J <w> <h>\n", then per frame a 4-byte little-endian
+ *                                   length and the JPEG (Huffman tables added); light on the USB bus
  *   options: -v VID -p PID (hex, default 1224 2a25)  -V verbose
  *            -f frame index of the MJPEG format (see -d; default: 640x480 if offered)
  *            -s frames to skip first (default 20)  -n count: save COUNT frames as FILE-1.jpg ...
@@ -28,6 +30,7 @@
 #include <signal.h>
 #include <pthread.h>
 #include <time.h>
+#include <fcntl.h>
 #include <sys/usbdi.h>
 
 static uint32_t vid = 0x1224, pid = 0x2a25;     /* -v/-p: the desk camera (Jieli UVC) */
@@ -65,7 +68,7 @@ static int cfglen;
 static int bcd_uvc = 0x0100;
 static int vc_if = -1, vs_if = -1;
 static int mjpeg_fmt = -1, yuy_fmt = -1;        /* bFormatIndex of MJPEG / uncompressed YUY2 */
-typedef struct { int fmt, idx, w, h; uint32_t interval; } frame_t;
+typedef struct { int fmt, idx, w, h; uint32_t interval; int nival; uint32_t ival[12]; } frame_t;
 static frame_t frames[16];
 static int nframes;
 typedef struct { int alt, ep, maxp; } salt_t; /* streaming alternates with an iso IN endpoint */
@@ -117,7 +120,14 @@ static void parse_config(int print)
                 f->fmt = in_mjpeg == 1 ? mjpeg_fmt : yuy_fmt;
                 f->idx = d[3]; f->w = d[5] | d[6] << 8; f->h = d[7] | d[8] << 8;
                 f->interval = d[21] | d[22] << 8 | d[23] << 16 | (uint32_t)d[24] << 24;
-                if (print) printf("    frame %d: %dx%d, %.0f fps\n", f->idx, f->w, f->h, f->interval ? 1e7 / f->interval : 0);
+                f->nival = 0;
+                for (int k = 0; k < d[25] && k < 12 && 26 + 4 * k + 3 < len; k++)   /* discrete frame intervals */
+                    f->ival[f->nival++] = d[26 + 4 * k] | d[27 + 4 * k] << 8 | d[28 + 4 * k] << 16 | (uint32_t)d[29 + 4 * k] << 24;
+                if (print) {
+                    printf("    frame %d: %dx%d, %.0f fps", f->idx, f->w, f->h, f->interval ? 1e7 / f->interval : 0);
+                    for (int k = 0; k < f->nival; k++) printf("%s%.0f", k ? "/" : " (", 1e7 / f->ival[k]);
+                    printf("%s\n", f->nival ? " fps)" : "");
+                }
             }
         }
     }
@@ -179,6 +189,31 @@ static int put_table(uint8_t *o, int cls_id, const uint8_t *bits, const uint8_t 
     return n;
 }
 
+/* Copy a camera MJPEG frame into out, adding the standard Huffman tables if the camera left them
+ * out (as UVC cameras do). Returns the new length, 0 if it does not fit. */
+static size_t fix_jpeg(const uint8_t *f, size_t n, uint8_t *out, size_t cap)
+{
+    size_t sos = 0; int has_dht = 0;
+    for (size_t i = 2; i + 4 < n; ) {
+        if (f[i] != 0xff) { i++; continue; }
+        uint8_t m = f[i + 1];
+        if (m == 0xc4) has_dht = 1;
+        if (m == 0xda) { sos = i; break; }
+        if (m == 0xd8 || m == 0x01 || (m >= 0xd0 && m <= 0xd7) || m == 0xff) { i += 2; continue; }
+        i += 2 + (f[i + 2] << 8 | f[i + 3]);
+    }
+    if (has_dht || !sos) { if (n > cap) return 0; memcpy(out, f, n); return n; }
+    uint8_t seg[600]; int k = 4;
+    k += put_table(seg + k, 0x00, dc_l_bits, NULL);
+    k += put_table(seg + k, 0x10, ac_l_bits, ac_l_val);
+    k += put_table(seg + k, 0x01, dc_c_bits, NULL);
+    k += put_table(seg + k, 0x11, ac_c_bits, ac_c_val);
+    seg[0] = 0xff; seg[1] = 0xc4; seg[2] = (k - 2) >> 8; seg[3] = (k - 2) & 0xff;
+    if (n + k > cap) return 0;
+    memcpy(out, f, sos); memcpy(out + sos, seg, k); memcpy(out + sos + k, f + sos, n - sos);
+    return n + k;
+}
+
 static int write_jpeg(const char *path, const uint8_t *f, size_t n)
 {
     /* is there a DHT before the scan? */
@@ -226,7 +261,9 @@ static long pk_ok, pk_bad, frames_seen;
 static FILE *rawf;                             /* -R: dump raw URB buffers for analysis */
 
 static int watch, watch_w, watch_h, yraw;     /* yraw: -y raw YUY2 to stdout */
-static uint8_t *ybuf; static int ypending;
+static int mjraw;                              /* -Y: MJPEG frames to stdout (4-byte length + JPEG) */
+#define MJCAP (2u << 20)
+static uint8_t *ybuf; static int ypending; static size_t ylen;
 static const char *live;                       /* -m: live view file */
 static double live_fps = 6; static struct timespec live_t;
 static uint8_t prevmap[80 * 60]; static int have_prev;
@@ -262,6 +299,18 @@ static void watch_frame(void)
 
 static void finish_frame(void)
 {
+    if (mjraw) {                               /* hand the newest complete JPEG to the writer */
+        if (flen > 4 && frame[0] == 0xff && frame[1] == 0xd8 && !ferr && ++frames_seen > 3 && !ypending) {
+            struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
+            double dt = (now.tv_sec - live_t.tv_sec) + (now.tv_nsec - live_t.tv_nsec) / 1e9;
+            if (dt >= 1.0 / live_fps && (ylen = fix_jpeg(frame, flen, ybuf + 4, MJCAP - 4)) > 0) {
+                live_t = now;
+                uint32_t l = (uint32_t)ylen; memcpy(ybuf, &l, 4); ylen += 4;
+                ypending = 1; pthread_cond_signal(&cv);
+            }
+        }
+        flen = 0; ferr = 0; return;
+    }
     if (live) {
         if (flen > 4 && frame[0] == 0xff && frame[1] == 0xd8 && !ferr && ++frames_seen > 3) {
             struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
@@ -279,7 +328,7 @@ static void finish_frame(void)
         if (flen == (size_t)watch_w * watch_h * 2 && !ferr && !ypending) {
             struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
             double dt = (now.tv_sec - live_t.tv_sec) + (now.tv_nsec - live_t.tv_nsec) / 1e9;
-            if (dt >= 1.0 / live_fps) { live_t = now; memcpy(ybuf, frame, flen); ypending = 1; pthread_cond_signal(&cv); }
+            if (dt >= 1.0 / live_fps) { live_t = now; memcpy(ybuf, frame, flen); ylen = flen; ypending = 1; pthread_cond_signal(&cv); }
         }
         flen = 0; ferr = 0; return;
     }
@@ -368,7 +417,7 @@ static void submit(int i)
 int main(int argc, char **argv)
 {
     int dump = 0, want_frame = -1, c, timeout = 10;
-    while ((c = getopt(argc, argv, "dVv:p:f:s:n:o:t:u:k:R:wW:m:r:y")) != -1) {
+    while ((c = getopt(argc, argv, "dVv:p:f:s:n:o:t:u:k:R:wW:m:r:yY")) != -1) {
         switch (c) {
         case 'd': dump = 1; break;
         case 'V': verbose++; break;
@@ -381,6 +430,7 @@ int main(int argc, char **argv)
         case 't': timeout = atoi(optarg); break;
         case 'w': watch = 1; break;
         case 'y': watch = 1; yraw = 1; break;   /* YUY2 like watch mode, frames go to stdout */
+        case 'Y': mjraw = 1; break;             /* MJPEG frames to stdout */
         case 'm': live = optarg; break;
         case 'r': live_fps = atof(optarg); if (live_fps <= 0) live_fps = 1; break;
         case 'W': wthr = atoi(optarg); break;
@@ -390,10 +440,18 @@ int main(int argc, char **argv)
         default: fprintf(stderr, "usage: usbcam -d | [-f FRAME] [-s SKIP] [-n COUNT] -o FILE.jpg\n"); return 1;
         }
     }
-    if (!dump && !out && !watch && !live) { fprintf(stderr, "usbcam: give -d, -w, -m FILE or -o FILE\n"); return 1; }
+    if (!dump && !out && !watch && !live && !mjraw) { fprintf(stderr, "usbcam: give -d, -w, -m FILE or -o FILE\n"); return 1; }
     signal(SIGINT, on_sig); signal(SIGTERM, on_sig);
     signal(SIGALRM, on_alarm);
-    if (watch || live) { signal(SIGPIPE, on_sig); alarm(20); }   /* watch: only guard the start-up */
+    if (!dump) {   /* one usbcam at a time: two clients streaming from the same camera took down io-usb-otg */
+        int lk = open("/tmp/usbcam.lock", O_CREAT | O_RDWR, 0666);
+        struct flock fl; memset(&fl, 0, sizeof fl); fl.l_type = F_WRLCK; fl.l_whence = SEEK_SET;
+        int waited = 0;
+        while (lk >= 0 && fcntl(lk, F_SETLK, &fl) != 0 && waited < 150) { usleep(100000); waited++; }
+        if (waited >= 150) { fprintf(stderr, "usbcam: camera still busy (another usbcam)\n"); return 2; }
+        if (waited && verbose) fprintf(stderr, "usbcam: waited %.1f s for the camera\n", waited / 10.0);
+    }
+    if (watch || live || mjraw) { signal(SIGPIPE, on_sig); alarm(20); }   /* watch: only guard the start-up */
     else alarm(timeout + 5);                  /* watchdog: never hang the caller */
 
     /* match by USB class 14 (video) when no VID/PID is given */
@@ -445,10 +503,10 @@ int main(int argc, char **argv)
     if (!fr) for (int i = 0; i < nframes; i++) if (frames[i].fmt == use_fmt) { fr = &frames[i]; break; }
     if (!fr) { fprintf(stderr, "usbcam: no frame size\n"); return 2; }
     watch_w = fr->w; watch_h = fr->h;
-    if (yraw) {
-        ybuf = malloc((size_t)watch_w * watch_h * 2);
+    if (yraw || mjraw) {
+        ybuf = malloc(mjraw ? MJCAP : (size_t)watch_w * watch_h * 2);
         if (!ybuf) return 1;
-        printf("Y %d %d\n", watch_w, watch_h); fflush(stdout);
+        printf("%c %d %d\n", mjraw ? 'J' : 'Y', watch_w, watch_h); fflush(stdout);
     }
 
     if (inst.iface != (uint32_t)vs_if) {        /* attach owns one interface: take the streaming one */
@@ -467,7 +525,13 @@ int main(int argc, char **argv)
     uint8_t pr[48]; memset(pr, 0, sizeof pr);
     pr[0] = 1;                                 /* bmHint: keep dwFrameInterval */
     pr[2] = use_fmt; pr[3] = fr->idx;
-    memcpy(pr + 4, &fr->interval, 4);
+    uint32_t ival = fr->interval;
+    if (yraw && fr->nival) {                   /* raw YUY2 is ~15 MB/s at 640x480/25: ask for the slowest rate */
+        for (int k = 0; k < fr->nival; k++)    /* that still gives at least -r FPS, so the iso stream keeps up */
+            if (1e7 / fr->ival[k] >= live_fps - 0.5 && fr->ival[k] > ival) ival = fr->ival[k];
+        if (verbose) fprintf(stderr, "usbcam: frame interval %.0f fps\n", 1e7 / ival);
+    }
+    memcpy(pr + 4, &ival, 4);
     if ((r = vs_req(0, 0x01, 0x01, pr, plen)) != EOK) fprintf(stderr, "usbcam: probe set: %s\n", strerror(r));
     if ((r = vs_req(1, 0x81, 0x01, pr, plen)) != EOK) fprintf(stderr, "usbcam: probe get: %s\n", strerror(r));
     uint32_t maxframe = pr[18] | pr[19] << 8 | pr[20] << 16 | (uint32_t)pr[21] << 24;
@@ -504,13 +568,13 @@ int main(int argc, char **argv)
 
     time_t t0 = time(NULL);
     pthread_mutex_lock(&mtx);
-    if (watch || live) alarm(0);
-    while (!stop && (watch || live || time(NULL) - t0 < timeout)) {
+    if (watch || live || mjraw) alarm(0);
+    while (!stop && (watch || live || mjraw || time(NULL) - t0 < timeout)) {
         struct timespec w; clock_gettime(CLOCK_REALTIME, &w); w.tv_sec += 1;
         pthread_cond_timedwait(&cv, &mtx, &w);
-        if (yraw && ypending) {                /* write outside the lock: the USB callbacks keep running */
+        if ((yraw || mjraw) && ypending) {     /* write outside the lock: the USB callbacks keep running */
             pthread_mutex_unlock(&mtx);
-            size_t n = (size_t)watch_w * watch_h * 2, off = 0;
+            size_t n = ylen, off = 0;
             while (off < n) { ssize_t k = write(1, ybuf + off, n - off); if (k <= 0) { stop = 1; break; } off += (size_t)k; }
             pthread_mutex_lock(&mtx);
             ypending = 0;

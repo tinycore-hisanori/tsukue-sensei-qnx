@@ -24,7 +24,7 @@ LIVE_FPS = str(cfg("CAM_LIVE_FPS", 3))     # JPEG stills while possessed (snaps 
 RTC = f"{D}/tsukue_rtc"                      # native WebRTC sender (H.264 over DTLS-SRTP), WHEP on :5709
 RTC_FPS = str(cfg("RTC_FPS", 15))
 RTC_KBPS = str(cfg("RTC_KBPS", 700))
-YUY_FRAME = str(cfg("CAM_YUY_FRAME", 1))     # YUY2 frame index (1 = 640x480, 2 = 320x240 on the desk camera)
+MJPEG_FRAME = str(cfg("CAM_LIVE_FRAME", 3))   # MJPEG frame index for the live view (3 = 640x480 on the desk camera)
 mode = "watch"                               # "watch" (motion, YUYV) or "live" (MJPEG for the parent)
 last_size, last_check = 0, 0.0
 
@@ -39,7 +39,7 @@ def start_watch():
         watcher = subprocess.Popen([USBCAM, "-w"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                    text=True, bufsize=1, start_new_session=True)
     else:   # 憑依: raw YUY2 → tsukue_rtc (WebRTC + JPEG stills + the same "M" motion lines)
-        cmd = (f"{USBCAM} -y -r {RTC_FPS} -f {YUY_FRAME} | "
+        cmd = (f"{USBCAM} -Y -r {RTC_FPS} -f {MJPEG_FRAME} | "
                f"{RTC} -v -l 127.0.0.1 -p 5709 -r {RTC_FPS} -b {RTC_KBPS} -J {LIVE} -j {LIVE_FPS}")
         watcher = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=open("/tmp/tsukue_rtc.log", "a"),
                                    text=True, bufsize=1, start_new_session=True)

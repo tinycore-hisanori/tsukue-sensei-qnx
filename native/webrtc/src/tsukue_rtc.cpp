@@ -33,6 +33,7 @@
 #include <signal.h>
 #include <unistd.h>
 #include <time.h>
+#include <setjmp.h>
 
 #include <algorithm>
 #include <atomic>
@@ -111,16 +112,59 @@ static void publish(const uint8_t *yuy) {
     g_fcv.notify_all();
 }
 
-static void stdin_reader() {                       // "Y w h\n" then w*h*2 bytes per frame
-    char line[64];
-    if (!fgets(line, sizeof line, stdin) || sscanf(line, "Y %d %d", &W, &H) != 2) {
-        logf("no YUY2 header on stdin"); g_quit = true; g_fcv.notify_all(); return;
+// stdin from usbcam: "Y w h\n" + raw YUY2 frames (usbcam -y), or "J w h\n" + [u32 length][JPEG]
+// per frame (usbcam -Y, MJPEG: far lighter on the USB bus, decoded here with libjpeg).
+struct JErr { jpeg_error_mgr mgr; jmp_buf jb; };
+static void jerr_exit(j_common_ptr c) { longjmp(((JErr *)c->err)->jb, 1); }   // never exit() the process
+
+static bool decode_jpeg(const uint8_t *j, size_t n, std::vector<uint8_t> &yuy) {
+    jpeg_decompress_struct d; JErr e;
+    d.err = jpeg_std_error(&e.mgr);
+    e.mgr.error_exit = jerr_exit;
+    if (setjmp(e.jb)) { jpeg_destroy_decompress(&d); return false; }
+    {
+        jpeg_create_decompress(&d);
+        jpeg_mem_src(&d, (unsigned char *)j, (unsigned long)n);
+        jpeg_read_header(&d, TRUE);
+        d.out_color_space = JCS_YCbCr; d.dct_method = JDCT_IFAST;
+        jpeg_start_decompress(&d);
+        if ((int)d.output_width != W || (int)d.output_height != H || d.output_components != 3) {
+            jpeg_destroy_decompress(&d); return false;
+        }
+        std::vector<uint8_t> row((size_t)W * 3);
+        while (d.output_scanline < d.output_height) {
+            uint8_t *o = &yuy[(size_t)d.output_scanline * W * 2];
+            JSAMPROW rp = row.data(); jpeg_read_scanlines(&d, &rp, 1);
+            for (int x = 0; x < W; x += 2) {      // YCbCr pixels → YUYV pairs
+                const uint8_t *a = &row[(size_t)x * 3];
+                o[x * 2] = a[0]; o[x * 2 + 1] = (uint8_t)((a[1] + a[4] + 1) / 2);
+                o[x * 2 + 2] = a[3]; o[x * 2 + 3] = (uint8_t)((a[2] + a[5] + 1) / 2);
+            }
+        }
+        jpeg_finish_decompress(&d); jpeg_destroy_decompress(&d);
+        return true;
     }
-    std::vector<uint8_t> buf((size_t)W * H * 2);
+}
+
+static void stdin_reader() {
+    char line[64], kind = 0;
+    if (!fgets(line, sizeof line, stdin) || sscanf(line, "%c %d %d", &kind, &W, &H) != 3 || (kind != 'Y' && kind != 'J')) {
+        logf("no Y/J header on stdin"); g_quit = true; g_fcv.notify_all(); return;
+    }
+    std::vector<uint8_t> buf((size_t)W * H * 2), jpg;
     { std::lock_guard<std::mutex> l(g_fm); g_frame.assign(buf.size(), 0); }
-    logf("camera %dx%d", W, H);
+    logf("camera %dx%d %s", W, H, kind == 'J' ? "MJPEG (decoded here)" : "YUY2");
+    long bad = 0;
     while (!g_quit) {
-        if (fread(buf.data(), 1, buf.size(), stdin) != buf.size()) break;
+        if (kind == 'Y') {
+            if (fread(buf.data(), 1, buf.size(), stdin) != buf.size()) break;
+        } else {
+            uint32_t n;
+            if (fread(&n, 4, 1, stdin) != 1 || n > (8u << 20)) break;
+            jpg.resize(n);
+            if (fread(jpg.data(), 1, n, stdin) != n) break;
+            if (!decode_jpeg(jpg.data(), n, buf)) { if (++bad < 5) logf("bad JPEG frame (%u bytes)", n); continue; }
+        }
         motion(buf.data());
         publish(buf.data());
     }
