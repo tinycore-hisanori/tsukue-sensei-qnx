@@ -250,37 +250,39 @@ for(const t of tabs.children)t.onclick=()=>{for(const x of tabs.children){x.clas
 tx.addEventListener('keydown',e=>{if(e.key=='Enter'&&!e.shiftKey&&!e.isComposing&&matchMedia('(pointer:fine)').matches){e.preventDefault();f.requestSubmit()}});
 let pc=null;
 function mjpeg(){vid.style.display='none';cam.style.display='block';cam.src='/api/possess/cam.mjpg?'+Date.now();via.textContent='MJPEG'}
-async function webrtc(tries){         // WebRTC from tsukue_rtc on QNX; MJPEG if it does not come up
- try{stopRtc();pc=new RTCPeerConnection();pc.addTransceiver('video',{direction:'recvonly'});pc.addTransceiver('audio',{direction:'recvonly'});
-  pc.ontrack=e=>{if(e.streams[0])vid.srcObject=e.streams[0];else{if(!vid.srcObject)vid.srcObject=new MediaStream();vid.srcObject.addTrack(e.track)}vid.style.display='block';cam.style.display='none';cam.src='';via.textContent='WebRTC'};
-  const me=pc;pc.onconnectionstatechange=()=>{if(me===pc&&me.connectionState=='failed'&&on)setTimeout(()=>on&&me===pc&&webrtc(2),3000)};
+async function webrtc(tries,g){if(g===undefined)g=gen;         // WebRTC from tsukue_rtc on QNX; MJPEG if it does not come up
+ try{if(g!==gen)return;stopRtc();pc=new RTCPeerConnection();pc.addTransceiver('video',{direction:'recvonly'});pc.addTransceiver('audio',{direction:'recvonly'});
+  pc.ontrack=e=>{if(g!==gen)return;if(e.streams[0])vid.srcObject=e.streams[0];else{if(!vid.srcObject)vid.srcObject=new MediaStream();vid.srcObject.addTrack(e.track)}vid.style.display='block';cam.style.display='none';cam.src='';via.textContent='WebRTC'};
+  const me=pc;pc.onconnectionstatechange=()=>{if(me===pc&&me.connectionState=='failed'&&on)setTimeout(()=>on&&me===pc&&g===gen&&webrtc(2,g),3000)};
   await pc.setLocalDescription(await pc.createOffer());
   await new Promise(r=>{if(pc.iceGatheringState=='complete')return r();pc.onicegatheringstatechange=()=>pc.iceGatheringState=='complete'&&r();setTimeout(r,1500)});
   const r=await fetch('/api/possess/whep',{method:'POST',headers:{'Content-Type':'application/sdp'},body:pc.localDescription.sdp});
   if(!r.ok)throw new Error('whep '+r.status);
   await pc.setRemoteDescription({type:'answer',sdp:await r.text()});
-  setTimeout(()=>{if(on&&pc&&pc.connectionState!='connected')mjpeg()},8000);
- }catch(e){if(tries<4&&on)setTimeout(()=>webrtc(tries+1),1500);else mjpeg()}}
+  setTimeout(()=>{if(g===gen&&on&&pc&&pc.connectionState!='connected')mjpeg()},8000);
+ }catch(e){if(g!==gen)return;if(tries<4&&on)setTimeout(()=>webrtc(tries+1,g),1500);else mjpeg()}}
 let hlsp=null,want=(()=>{try{return localStorage.getItem('tsukue_stream')||'webrtc'}catch(e){return 'webrtc'}})();
 function modeLabel(){mode.textContent=want=='hls'?'⇄ WebRTC':'⇄ HLS'}
 modeLabel();
 mode.onclick=()=>{want=want=='hls'?'webrtc':'hls';try{localStorage.setItem('tsukue_stream',want)}catch(e){};modeLabel();if(on)start()};
-function start(){stopRtc();cam.src='';if(want=='hls')hlsPlay(0);else webrtc(0)}
+let gen=0;                            // bumped on every switch: stale retries of the other mode give up
+function start(){gen++;stopRtc();cam.src='';if(want=='hls')hlsPlay(0,gen);else webrtc(0,gen)}
 function loadHlsJs(){return window.Hls?Promise.resolve():new Promise((ok,ng)=>{const sc=document.createElement('script');
  sc.src='https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';sc.onload=ok;sc.onerror=ng;document.head.appendChild(sc)})}
-async function hlsPlay(tries){        // HLS (fMP4) packaged by tsukue_rtc: works through any proxy, ~2-4 s behind
+async function hlsPlay(tries,g){if(g===undefined)g=gen;        // HLS (fMP4) packaged by tsukue_rtc: works through any proxy, ~2-4 s behind
  const url='/api/possess/hls/index.m3u8';
  const shown=()=>{vid.style.display='block';cam.style.display='none';via.textContent='HLS'};
  try{await loadHlsJs()}catch(e){}
+ if(g!==gen)return;
  if(window.Hls&&Hls.isSupported()){
   hlsp=new Hls({liveSyncDurationCount:2,liveMaxLatencyDurationCount:5,maxLiveSyncPlaybackRate:1.3,manifestLoadingRetryDelay:1000,manifestLoadingMaxRetry:20});
-  hlsp.on(Hls.Events.MANIFEST_PARSED,()=>{shown();vid.play().catch(()=>{})});
-  hlsp.on(Hls.Events.ERROR,(e,d)=>{if(d.fatal){const h=hlsp;stopRtc();if(on&&want=='hls'&&tries<5)setTimeout(()=>hlsPlay(tries+1),2000);else if(on)mjpeg()}});
+  const me=hlsp;hlsp.on(Hls.Events.MANIFEST_PARSED,()=>{if(me!==hlsp)return;shown();vid.play().catch(()=>{})});
+  hlsp.on(Hls.Events.ERROR,(e,d)=>{if(d.fatal&&me===hlsp&&g===gen){stopRtc();if(on&&tries<5)setTimeout(()=>g===gen&&hlsPlay(tries+1,g),2000);else if(on)mjpeg()}});
   hlsp.loadSource(url);hlsp.attachMedia(vid);
  }else if(vid.canPlayType('application/vnd.apple.mpegurl')){vid.src=url;shown();vid.play().catch(()=>{})}
  else mjpeg()}
 function stopRtc(){if(pc){pc.close();pc=null}if(hlsp){hlsp.destroy();hlsp=null}vid.removeAttribute('src');vid.srcObject=null;vid.muted=true;snd.textContent='🔊 音を聞く'}
-function show(s){if(s!==on){if(s){live.style.display='block';setTimeout(start,1500)}else{live.style.display='none';stopRtc();cam.src='';stopSound()}}
+function show(s){if(s!==on){if(s){live.style.display='block';const g0=++gen;setTimeout(()=>g0===gen&&start(),1500)}else{live.style.display='none';gen++;stopRtc();cam.src='';stopSound()}}
  on=s;hd.className=s?'on':'';st.textContent=s?'憑依中：あなたが先生です':'AI先生がしゃべっています';sw.textContent=s?'AI先生にもどす':'憑依する'}
 async function poll(){try{const r=await fetch('/api/possess/feed?since='+since);const j=await r.json();show(j.on);
  for(const e of j.events){since=Math.max(since,e.t);
