@@ -9,7 +9,7 @@
 Restarted by SLM if it dies. Opening the port resets the ESP32, so we keep it open.
 """
 import array, hashlib, json, os, queue, select, subprocess, termios, threading, time
-from common import send, event, cfg, listen, rt_priority, UI_PORT, VOICE_PORT, EAR_PORT
+from common import send, event, cfg, listen, rt_priority, UI_DIR, UI_PORT, VOICE_PORT, EAR_PORT
 
 DEV = cfg("FACE_DEV", "/dev/serusb1")
 BAUD = int(cfg("FACE_BAUD", 921600))          # on QNX the speed value is the baud rate itself
@@ -167,6 +167,10 @@ def put(fd, text):
 def react(m):
     """Event -> (face, words to say)."""
     k = m.get("kind")
+    if k == "possess_on":                      # the child should know when a parent is listening
+        return "happy", "おうちの人と、つながったよ。"
+    if k == "possess_off":
+        return "neutral", "つくえ先生にもどるね。"
     if k == "possess_say":                     # 憑依モード: the words come by VOICE_PORT, the face from here
         return {"happy": "happy", "sad": "sad", "angry": "angry"}.get(m.get("emo"), "neutral"), None
     if k == "lesson_start":
@@ -216,6 +220,13 @@ class LogTail:
             out.append(l)
         return out
 
+def face_color():
+    try:
+        with open(os.path.join(UI_DIR, "face.json")) as f:
+            return int(json.load(f).get("color", 0))
+    except (OSError, ValueError, TypeError):
+        return 0
+
 def stats_event(st):
     event("face", "audio_stats", packets=st["packets"], sec=round(st["packets"] * 0.128, 2),
           max_wait_ms=round(st["max_wait_ms"], 1), underruns=st["underruns"], audio_prio=AUDIO_PRIO)
@@ -240,6 +251,7 @@ def run():
     st = None                                 # stats of the utterance being streamed
     k_at = 0.0                                # when the last "K" (room for one more packet) arrived
     face = "neutral"
+    put(fd, f"C {face_color()}")
     put(fd, "F neutral")
     while True:
         r, _, _ = select.select([fd], [], [], 0.05)
@@ -303,6 +315,15 @@ def run():
             try:
                 m = json.loads(l)
             except ValueError:
+                continue
+            k = m.get("kind")
+            if k == "possess_face":           # 憑依モード: the parent picks the face; it stays until changed
+                face = m.get("face", "neutral")
+                put(fd, "F " + face)
+                revert_at = 0
+                continue
+            if k == "face_color":
+                put(fd, f"C {int(m.get('color', 0))}")
                 continue
             f, words = react(m)
             if f:

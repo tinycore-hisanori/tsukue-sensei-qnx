@@ -12,7 +12,7 @@ Then: record until the child stops talking -> whisper.cpp -> text -> ai_bridge "
 the answer is spoken by face_link. Restarted by SLM if it dies.
 """
 import array, json, os, queue, re, select, signal, socket, subprocess, threading, time
-from common import listen, send, event, cfg, rt_priority, possessed, EAR_PORT, AI_PORT, VOICE_PORT, UI_DIR
+from common import listen, send, event, cfg, rt_priority, possessed, LIVE_AUDIO_PORT, EAR_PORT, AI_PORT, VOICE_PORT, UI_DIR
 
 D = "/data/tsukue"
 MIC_PRIO = int(cfg("MIC_PRIO", 22))         # capture: above everything but the voice stream (25)
@@ -44,6 +44,8 @@ def capture():
         mic = subprocess.Popen(USBMIC, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         event("ear", "mic_open", pid=mic.pid, prio=prio)
         fd, rest = mic.stdout.fileno(), b""
+        live = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        live_on, live_check = False, 0.0
         while True:
             data = os.read(fd, 3200)
             if not data:
@@ -52,6 +54,10 @@ def capture():
             n = len(data) // 3200 * 3200
             for i in range(0, n, 3200):
                 c = data[i:i + 3200]
+                if time.time() - live_check > 1.0:
+                    live_check, live_on = time.time(), possessed()
+                if live_on:                        # 憑依モード: the parent hears the desk
+                    live.sendto(c, ("127.0.0.1", LIVE_AUDIO_PORT))
                 s = array.array("h", c)
                 try:
                     chunks.put_nowait((time.time(), c, max(abs(x) for x in s)))

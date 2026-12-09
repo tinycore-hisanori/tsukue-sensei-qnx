@@ -10,7 +10,7 @@ the watcher is paused, one 1920x1080 JPEG of the notebook is taken, and the requ
 passed on to ai_bridge, which sends the photo to the AI teacher.
 """
 import json, os, select, signal, subprocess, time
-from common import listen, send, event, cfg, CAM_PORT, WATCH_PORT, AI_PORT
+from common import listen, send, event, cfg, possessed, CAM_PORT, WATCH_PORT, AI_PORT
 
 D = "/data/tsukue"
 USBCAM = f"{D}/usbcam"
@@ -19,6 +19,11 @@ ACTIVE = int(cfg("CAM_ACTIVE", 8))         # per-mille of the picture that must 
 DARK = int(cfg("CAM_DARK", 25))            # mean brightness below this: lens covered or lights off
 SNAP_FRAME = str(cfg("CAM_SNAP_FRAME", 1))  # MJPEG frame index (1 = 1920x1080 on the desk camera)
 
+LIVE = cfg("CAM_LIVE", "/dev/shmem/tsukue_live.jpg")   # 憑依モード: newest frame for the parent's phone
+LIVE_FPS = str(cfg("CAM_LIVE_FPS", 6))
+mode = "watch"                               # "watch" (motion, YUYV) or "live" (MJPEG for the parent)
+last_size, last_check = 0, 0.0
+
 os.makedirs(os.path.dirname(PHOTO), exist_ok=True)
 s = listen(CAM_PORT)
 watcher = None
@@ -26,8 +31,9 @@ last_summary, moved, quiet = time.time(), 0, 0
 
 def start_watch():
     global watcher
-    watcher = subprocess.Popen([USBCAM, "-w"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
-    event("cam", "cam_watch_start", pid=watcher.pid)
+    args = [USBCAM, "-w"] if mode == "watch" else [USBCAM, "-m", LIVE, "-r", LIVE_FPS, "-f", "3"]   # 3 = 640x480
+    watcher = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+    event("cam", "cam_watch_start", pid=watcher.pid, mode=mode)
 
 def stop_watch():
     global watcher
@@ -40,6 +46,17 @@ def stop_watch():
     watcher = None
 
 def snap(req):
+    if mode == "live":                       # the parent is watching: use the live frame, don't stop the view
+        try:
+            with open(LIVE, "rb") as a, open(PHOTO + ".tmp", "wb") as b:
+                b.write(a.read())
+            os.replace(PHOTO + ".tmp", PHOTO)
+            event("cam", "note_photo", ok=True, sec=0, bytes=os.path.getsize(PHOTO), err="live frame")
+        except OSError as e:
+            event("cam", "note_photo", ok=False, sec=0, bytes=0, err=str(e))
+        if req.get("then"):
+            send(AI_PORT, req["then"], reason=req.get("reason", "button"))
+        return
     stop_watch()
     time.sleep(0.3)                          # let the driver let go of the camera
     t0 = time.time()
@@ -67,6 +84,14 @@ while True:
         if m.get("kind") == "snap":
             snap(m)
             continue
+    if time.time() - last_check >= 1.0:      # 憑依モード started/ended? switch the camera
+        last_check = time.time()
+        want = "live" if possessed() else "watch"
+        if want != mode:
+            stop_watch(); time.sleep(0.3)
+            mode = want
+            start_watch()
+            continue
     if watcher and watcher.stdout in r:
         line = watcher.stdout.readline()
         if not line:                          # usbcam ended (unplugged?): try again shortly
@@ -76,6 +101,13 @@ while True:
             change, light = int(parts[1]), int(parts[2])
             active = change >= ACTIVE and light >= DARK
             send(WATCH_PORT, "sensor", dev="cam_desk", active=active, motion=change, light=light)
+            moved += active; quiet += not active
+        elif len(parts) == 2 and parts[0] == "J":   # live: a bigger/smaller JPEG means the picture changed
+            size = int(parts[1])
+            change = abs(size - last_size) * 1000 // max(last_size, 1) if last_size else 0
+            last_size = size
+            active = change >= 15                      # ~1.5 % size change between frames
+            send(WATCH_PORT, "sensor", dev="cam_desk", active=active, motion=change, light=-1)
             moved += active; quiet += not active
     if time.time() - last_summary >= 60:      # one line a minute for the parent page / log
         event("cam", "cam_minute", moving_sec=moved / 2, quiet_sec=quiet / 2)

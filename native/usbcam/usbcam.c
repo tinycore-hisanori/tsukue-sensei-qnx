@@ -9,6 +9,8 @@
  *                                   save one frame (after SKIP frames, so exposure can settle)
  *   usbcam -w [-W THR]               watch mode: stream 320x240 YUYV and print one motion line per
  *                                   0.5 s to stdout: "M <changed per-mille> <mean brightness>"
+ *   usbcam -m FILE [-r FPS] [-f FRAME]  live mode: keep FILE = the newest JPEG (atomic rename) FPS times a
+ *                                   second and print "J <bytes>" per frame (for a live view)
  *   options: -v VID -p PID (hex, default 1224 2a25)  -V verbose
  *            -f frame index of the MJPEG format (see -d; default: 640x480 if offered)
  *            -s frames to skip first (default 20)  -n count: save COUNT frames as FILE-1.jpg ...
@@ -222,6 +224,8 @@ static long pk_ok, pk_bad, frames_seen;
 static FILE *rawf;                             /* -R: dump raw URB buffers for analysis */
 
 static int watch, watch_w, watch_h;
+static const char *live;                       /* -m: live view file */
+static double live_fps = 6; static struct timespec live_t;
 static uint8_t prevmap[80 * 60]; static int have_prev;
 static int wthr = 12;                          /* -W: luma change that counts as "moved" */
 static long acc_changed, acc_n, acc_luma; static struct timespec acc_t0;
@@ -255,6 +259,17 @@ static void watch_frame(void)
 
 static void finish_frame(void)
 {
+    if (live) {
+        if (flen > 4 && frame[0] == 0xff && frame[1] == 0xd8 && !ferr && ++frames_seen > 3) {
+            struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
+            double dt = (now.tv_sec - live_t.tv_sec) + (now.tv_nsec - live_t.tv_nsec) / 1e9;
+            if (dt >= 1.0 / live_fps && write_jpeg(live, frame, flen) == 0) {
+                live_t = now;
+                printf("J %zu\n", flen); fflush(stdout);
+            }
+        }
+        flen = 0; ferr = 0; return;
+    }
     if (watch) {
         if (flen == (size_t)watch_w * watch_h * 2 && !ferr) { frames_seen++; watch_frame(); }
         flen = 0; ferr = 0; return;
@@ -340,7 +355,7 @@ static void submit(int i)
 int main(int argc, char **argv)
 {
     int dump = 0, want_frame = -1, c, timeout = 10;
-    while ((c = getopt(argc, argv, "dVv:p:f:s:n:o:t:u:k:R:wW:")) != -1) {
+    while ((c = getopt(argc, argv, "dVv:p:f:s:n:o:t:u:k:R:wW:m:r:")) != -1) {
         switch (c) {
         case 'd': dump = 1; break;
         case 'V': verbose++; break;
@@ -352,6 +367,8 @@ int main(int argc, char **argv)
         case 'o': out = optarg; break;
         case 't': timeout = atoi(optarg); break;
         case 'w': watch = 1; break;
+        case 'm': live = optarg; break;
+        case 'r': live_fps = atof(optarg); if (live_fps <= 0) live_fps = 1; break;
         case 'W': wthr = atoi(optarg); break;
         case 'R': rawf = fopen(optarg, "wb"); break;
         case 'u': NURB = atoi(optarg); if (NURB < 1) NURB = 1; if (NURB > MAXURB) NURB = MAXURB; break;
@@ -359,10 +376,10 @@ int main(int argc, char **argv)
         default: fprintf(stderr, "usage: usbcam -d | [-f FRAME] [-s SKIP] [-n COUNT] -o FILE.jpg\n"); return 1;
         }
     }
-    if (!dump && !out && !watch) { fprintf(stderr, "usbcam: give -d, -w or -o FILE\n"); return 1; }
+    if (!dump && !out && !watch && !live) { fprintf(stderr, "usbcam: give -d, -w, -m FILE or -o FILE\n"); return 1; }
     signal(SIGINT, on_sig); signal(SIGTERM, on_sig);
     signal(SIGALRM, on_alarm);
-    if (watch) { signal(SIGPIPE, on_sig); alarm(20); }   /* watch: only guard the start-up */
+    if (watch || live) { signal(SIGPIPE, on_sig); alarm(20); }   /* watch: only guard the start-up */
     else alarm(timeout + 5);                  /* watchdog: never hang the caller */
 
     /* match by USB class 14 (video) when no VID/PID is given */
@@ -468,8 +485,8 @@ int main(int argc, char **argv)
 
     time_t t0 = time(NULL);
     pthread_mutex_lock(&mtx);
-    if (watch) alarm(0);
-    while (!stop && (watch || time(NULL) - t0 < timeout)) {
+    if (watch || live) alarm(0);
+    while (!stop && (watch || live || time(NULL) - t0 < timeout)) {
         struct timespec w; clock_gettime(CLOCK_REALTIME, &w); w.tv_sec += 1;
         pthread_cond_timedwait(&cv, &mtx, &w);
         if (verbose == 2) fprintf(stderr, "usbcam: packets ok %ld bad %ld frames %ld\n", pk_ok, pk_bad, frames_seen);
@@ -485,6 +502,6 @@ int main(int argc, char **argv)
     usbd_close_pipe(ctrl);
     usbd_detach(dev);
     usbd_disconnect(conn);
-    if (!watch && got < want) { fprintf(stderr, "usbcam: got %d of %d frames (packets ok %ld bad %ld, frames %ld)\n", got, want, pk_ok, pk_bad, frames_seen); return 3; }
+    if (!watch && !live && got < want) { fprintf(stderr, "usbcam: got %d of %d frames (packets ok %ld bad %ld, frames %ld)\n", got, want, pk_ok, pk_bad, frames_seen); return 3; }
     return 0;
 }

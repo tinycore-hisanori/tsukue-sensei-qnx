@@ -5,6 +5,7 @@
 //   F <neutral|happy|sad|doubt|sleepy|angry>   表情
 //   S <文字>                                   吹き出し (空なら消す)
 //   V <0-255>                                  音量
+//   C <0-5>                                    顔の色 (0 しろ/くろ 1 さくら 2 そら 3 もり 4 たいよう 5 ロボ)
 //   P                                          生存確認 (返事は H)
 //   A <バイト数>\n <生データ>                   声: 16kHz / 16bit / モノラル の PCM。受け取ったら K を返す
 // M5 -> Pi
@@ -44,6 +45,26 @@ void setExpr(const String &e) {
   else avatar.setExpression(Expression::Neutral);
 }
 
+// 顔の色: {顔のパーツ, 背景}
+static const uint16_t PALETTE[][2] = {
+  {TFT_WHITE, TFT_BLACK},          // 0 しろ/くろ (標準)
+  {TFT_BLACK, 0xFDB8},             // 1 さくら
+  {TFT_NAVY, 0x9EDD},              // 2 そら
+  {TFT_WHITE, 0x2C4A},             // 3 もり
+  {0x6180, TFT_YELLOW},            // 4 たいよう
+  {TFT_CYAN, 0x0011},              // 5 ロボ
+};
+
+void setColor(int n) {
+  if (n < 0 || n >= (int)(sizeof PALETTE / sizeof PALETTE[0])) n = 0;
+  ColorPalette cp;
+  cp.set(COLOR_PRIMARY, PALETTE[n][0]);
+  cp.set(COLOR_BACKGROUND, PALETTE[n][1]);
+  cp.set(COLOR_BALLOON_FOREGROUND, TFT_BLACK);
+  cp.set(COLOR_BALLOON_BACKGROUND, TFT_WHITE);
+  avatar.setColorPalette(cp);
+}
+
 void handle(const String &cmd) {
   if (cmd.length() == 0) return;
   char c = cmd[0];
@@ -51,6 +72,7 @@ void handle(const String &cmd) {
   if (c == 'F') setExpr(arg);
   else if (c == 'S') { avatar.setSpeechText(arg.c_str()); clearAt = arg.length() ? millis() + 6000 : 0; }
   else if (c == 'V') M5.Speaker.setVolume(arg.toInt());
+  else if (c == 'C') setColor(arg.toInt());
   else if (c == 'P') Serial.println("H");
   else if (c == 'R') { Serial.println("R"); Serial.flush(); delay(50); ESP.restart(); }   // Pi asks for a clean start (speaker stuck etc.)
   else if (c == 'A') {

@@ -8,7 +8,7 @@ LAN only (no login yet) -- do not expose this port to the internet."""
 import html, json, os, time
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
-from common import send, event, cfg, listen, possessed, set_possess, AI_PORT, CAM_PORT, UI_DIR, UI_PORT, VOICE_PORT, EAR_PORT
+from common import send, event, cfg, listen, possessed, set_possess, LIVE_AUDIO_PORT, AI_PORT, CAM_PORT, UI_DIR, UI_PORT, VOICE_PORT, EAR_PORT
 import threading
 
 PORT = int(cfg("WEB_PORT", "8080"))
@@ -162,29 +162,32 @@ POSSESS = """<!doctype html><html lang="ja"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>つくえ先生 憑依モード</title>
 <style>
 body{font-family:sans-serif;margin:0;background:#f6f3ec;color:#333}
-header{padding:12px 16px;background:#2e7d5b;color:#fff;display:flex;justify-content:space-between;align-items:center}
+header{position:sticky;top:0;z-index:2;padding:10px 14px;background:#2e7d5b;color:#fff;display:flex;justify-content:space-between;align-items:center}
 header.on{background:#b5462e}
-#sw{font-size:16px;padding:8px 14px;border:0;border-radius:18px;background:#fff;color:#333}
-#feed{padding:10px 12px 190px}
+#sw{font-size:15px;padding:8px 12px;border:0;border-radius:18px;background:#fff;color:#333}
+#live{position:relative;background:#000;display:none}
+#live img{width:100%;display:block}
+#snd{position:absolute;right:8px;bottom:8px;font-size:15px;padding:8px 12px;border:0;border-radius:16px;background:#fff}
+.bar{display:flex;gap:6px;padding:8px 10px;overflow-x:auto;background:#fff;border-bottom:1px solid #ddd}
+.bar button{white-space:nowrap;font-size:14px;padding:6px 10px;border:1px solid #ccc;border-radius:14px;background:#fafafa}
+.sw{width:34px;height:34px;border-radius:50%;border:2px solid #999;flex:none}
+#feed{padding:10px 12px 200px}
 .m{max-width:82%;margin:8px 0;padding:9px 12px;border-radius:14px;line-height:1.45;word-break:break-all}
-.kid{background:#fff;border:1px solid #ddd}
-.me{background:#d8f0e1;margin-left:auto}
-.ai{background:#eee;margin-left:auto;color:#666}
-.sys{font-size:12px;color:#888;text-align:center;max-width:100%}
-.t{font-size:11px;color:#999;display:block}
-form{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid #ddd;padding:10px}
-textarea{width:100%;box-sizing:border-box;font-size:18px;height:70px;border-radius:10px;border:1px solid #bbb;padding:8px}
-.emo{display:flex;gap:6px;margin:6px 0}
-.emo label{flex:1;text-align:center;padding:7px 0;border:1px solid #bbb;border-radius:10px;font-size:15px}
+.kid{background:#fff;border:1px solid #ddd}.me{background:#d8f0e1;margin-left:auto}.ai{background:#eee;margin-left:auto;color:#666}
+.sys{font-size:12px;color:#888;text-align:center;max-width:100%}.t{font-size:11px;color:#999;display:block}
+form{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid #ddd;padding:8px 10px}
+textarea{width:100%;box-sizing:border-box;font-size:18px;height:64px;border-radius:10px;border:1px solid #bbb;padding:8px}
+.emo{display:flex;gap:6px;margin:6px 0}.emo label{flex:1;text-align:center;padding:6px 0;border:1px solid #bbb;border-radius:10px;font-size:14px}
 .emo input{display:none}.emo input:checked+span{font-weight:bold;color:#b5462e}
 #go{width:100%;font-size:18px;padding:10px;border:0;border-radius:10px;background:#b5462e;color:#fff}
-.quick{display:flex;gap:6px;overflow-x:auto;margin-bottom:6px}
-.quick button{white-space:nowrap;font-size:14px;padding:6px 10px;border:1px solid #ccc;border-radius:14px;background:#fafafa}
 </style>
 <header id="hd"><b id="st">AI先生がしゃべっています</b><button id="sw">憑依する</button></header>
+<div id="live"><img id="cam" alt="カメラ"><button id="snd">🔊 音を聞く</button></div>
+<div class="bar" id="faces"></div>
+<div class="bar" id="colors"></div>
+<div class="bar" id="qk"></div>
 <div id="feed"></div>
 <form id="f">
- <div class="quick" id="qk"></div>
  <textarea id="tx" placeholder="ここに書くと、先生の声でしゃべります（キーボードのマイクで音声入力もOK）"></textarea>
  <div class="emo">
   <label><input type="radio" name="emo" value="neutral" checked><span>ふつう</span></label>
@@ -195,13 +198,19 @@ textarea{width:100%;box-sizing:border-box;font-size:18px;height:70px;border-radi
  <button id="go">先生にしゃべらせる</button>
 </form>
 <script>
-let since=0,on=false;const mine=new Set();
+let since=0,on=false,ac=null,reader=null;const mine=new Set();
 const Q=["がんばってるね！","いま何をしてるの？","あと5分で休けいだよ","よくできました！","ちょっと休もうか","おやつあるよ"];
+const F=[["neutral","😐 ふつう"],["happy","😊 にこにこ"],["sad","😢 かなしい"],["doubt","🤔 はてな"],["angry","😠 おこる"],["sleepy","😪 ねむい"]];
+const C=["#000","#fdb8c0","#9edcea","#2c8a50","#ffe000","#000088"];
 for(const q of Q){const b=document.createElement('button');b.type='button';b.textContent=q;b.onclick=()=>{tx.value=q};qk.appendChild(b)}
+for(const [k,l] of F){const b=document.createElement('button');b.type='button';b.textContent=l;b.onclick=()=>post('/api/possess/face?f='+k);faces.appendChild(b)}
+C.forEach((c,i)=>{const b=document.createElement('button');b.type='button';b.className='sw';b.style.background=c;b.title='色 '+i;b.onclick=()=>post('/api/possess/color?c='+i);colors.appendChild(b)});
+function post(u,body){return fetch(u,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body||''})}
 function add(cls,txt,t){const d=document.createElement('div');d.className='m '+cls;
  d.innerHTML='<span class="t">'+new Date(t*1000).toLocaleTimeString().slice(0,5)+'</span>';d.appendChild(document.createTextNode(txt));
  feed.appendChild(d);window.scrollTo(0,document.body.scrollHeight)}
-function show(s){on=s;hd.className=s?'on':'';st.textContent=s?'憑依中：あなたが先生です':'AI先生がしゃべっています';sw.textContent=s?'AI先生にもどす':'憑依する'}
+function show(s){if(s!==on){if(s){live.style.display='block';cam.src='/api/possess/cam.mjpg?'+Date.now()}else{live.style.display='none';cam.src='';stopSound()}}
+ on=s;hd.className=s?'on':'';st.textContent=s?'憑依中：あなたが先生です':'AI先生がしゃべっています';sw.textContent=s?'AI先生にもどす':'憑依する'}
 async function poll(){try{const r=await fetch('/api/possess/feed?since='+since);const j=await r.json();show(j.on);
  for(const e of j.events){since=Math.max(since,e.t);
   if(e.kind=='heard')add('kid','👦 '+(e.text||'（聞き取れなかった）'),e.t);
@@ -212,12 +221,23 @@ async function poll(){try{const r=await fetch('/api/possess/feed?since='+since);
   else if(e.kind=='possess_on')add('sys','憑依しました',e.t);
   else if(e.kind=='possess_off')add('sys','AI先生にもどりました',e.t);}
 }catch(x){} setTimeout(poll,1500)}
-sw.onclick=async()=>{await fetch('/api/possess?on='+(on?0:1),{method:'POST'});since=Math.max(0,since-1)};
+function stopSound(){try{reader&&reader.cancel()}catch(x){};reader=null;snd.textContent='🔊 音を聞く'}
+snd.onclick=async()=>{if(reader){stopSound();return}
+ ac=ac||new (window.AudioContext||window.webkitAudioContext)();await ac.resume();snd.textContent='🔇 音を止める';
+ const r=await fetch('/api/possess/audio');reader=r.body.getReader();let t=0,rest=new Uint8Array(0);
+ while(reader){let x;try{x=await reader.read()}catch(e){break}if(x.done)break;
+  const a=new Uint8Array(rest.length+x.value.length);a.set(rest);a.set(x.value,rest.length);
+  const n=Math.floor(a.length/2);rest=a.slice(n*2);if(!n)continue;
+  const b=ac.createBuffer(1,n,16000),ch=b.getChannelData(0),dv=new DataView(a.buffer,0,n*2);
+  for(let i=0;i<n;i++)ch[i]=dv.getInt16(i*2,true)/32768;
+  const src=ac.createBufferSource();src.buffer=b;src.connect(ac.destination);
+  if(t<ac.currentTime||t>ac.currentTime+1.0)t=ac.currentTime+0.2;src.start(t);t+=n/16000}
+ stopSound()};
+sw.onclick=async()=>{await post('/api/possess?on='+(on?0:1))};
 f.onsubmit=async ev=>{ev.preventDefault();const t=tx.value.trim();if(!t)return;
  const emo=document.querySelector('input[name=emo]:checked').value;
- await fetch('/api/possess/say',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'text='+encodeURIComponent(t)+'&emo='+emo});
- tx.value=''};
-fetch('/api/possess/feed?since='+(Date.now()/1000-1800)).then(r=>r.json()).then(j=>{show(j.on)});since=Date.now()/1000-1800;poll();
+ await post('/api/possess/say','text='+encodeURIComponent(t)+'&emo='+emo);tx.value=''};
+since=Date.now()/1000-1800;poll();
 </script></html>"""
 
 def today_events():
@@ -324,6 +344,10 @@ class H(BaseHTTPRequestHandler):
             self._send(200, parent_page())
         elif p == "/possess":
             self._send(200, POSSESS)
+        elif p == "/api/possess/cam.mjpg":
+            self.stream_cam()
+        elif p == "/api/possess/audio":
+            self.stream_audio()
         elif p == "/api/possess/feed":
             since = float(parse_qs(urlparse(self.path).query).get("since", ["0"])[0] or 0)
             kinds = ("heard", "possess_say", "voice", "listening", "stall", "possess_on", "possess_off")
@@ -358,6 +382,18 @@ class H(BaseHTTPRequestHandler):
             on = q.get("on", ["0"])[0] == "1"
             set_possess(on)
             event("web", "possess_on" if on else "possess_off")
+            return self._send(200, b'{"ok":true}', "application/json")
+        if u.path == "/api/possess/face":
+            f = q.get("f", ["neutral"])[0]
+            if f in ("neutral", "happy", "sad", "doubt", "angry", "sleepy"):
+                set_possess(True)
+                event("web", "possess_face", face=f)
+            return self._send(200, b'{"ok":true}', "application/json")
+        if u.path == "/api/possess/color":
+            c = max(0, min(5, int(q.get("c", ["0"])[0] or 0)))
+            with open(os.path.join(UI_DIR, "face.json"), "w") as fh:
+                json.dump({"color": c}, fh)
+            event("web", "face_color", color=c)
             return self._send(200, b'{"ok":true}', "application/json")
         if u.path == "/api/possess/say":
             n = int(self.headers.get("Content-Length", 0))
@@ -403,6 +439,50 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, b'{"ok":true}', "application/json")
         self._send(400, "bad request")
 
+    def stream_cam(self):
+        """MJPEG for the parent's phone: the newest frame cam.py keeps in LIVE, while possessed."""
+        if not possessed():
+            return self._send(403, "not possessed")
+        self.send_response(200)
+        self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+        self.send_header("Cache-Control", "no-store"); self.end_headers()
+        last = 0.0
+        try:
+            while possessed():
+                try:
+                    st = os.stat(LIVE)
+                except OSError:
+                    time.sleep(0.3); continue
+                if st.st_mtime != last:
+                    last = st.st_mtime
+                    data = open(LIVE, "rb").read()
+                    self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(data) + data + b"\r\n")
+                    self.wfile.flush()
+                time.sleep(0.05)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+
+    def stream_audio(self):
+        """Raw 16 kHz / 16-bit mono PCM from the desk mic (ear.py), while possessed."""
+        if not possessed():
+            return self._send(403, "not possessed")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Cache-Control", "no-store"); self.end_headers()
+        with _alock:
+            seq = AUDIO[-1][0] if AUDIO else 0
+        try:
+            while possessed():
+                with _alock:
+                    _acond.wait(1.0)
+                    new = [c for n, c in AUDIO if n > seq]
+                    if AUDIO:
+                        seq = AUDIO[-1][0]
+                if new:
+                    self.wfile.write(b"".join(new)); self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+
     def log_message(self, *a):   # keep stdout quiet
         pass
 
@@ -427,6 +507,23 @@ def button_listener():
             if cmd == "hint":
                 send(AI_PORT, "hint", reason="button")
 threading.Thread(target=button_listener, daemon=True).start()
+
+# ---- 憑依モード: live audio from ear.py, live frames from cam.py ----
+LIVE = cfg("CAM_LIVE", "/dev/shmem/tsukue_live.jpg")
+AUDIO = []         # (seq, 0.1 s of PCM), the last few seconds
+_alock = threading.Lock()
+_acond = threading.Condition(_alock)
+def audio_listener():
+    s = listen(LIVE_AUDIO_PORT)
+    n = 0
+    while True:
+        data, _ = s.recvfrom(8192)
+        with _alock:
+            n += 1
+            AUDIO.append((n, data)); del AUDIO[:-50]
+            _acond.notify_all()
+threading.Thread(target=audio_listener, daemon=True).start()
+ThreadingHTTPServer.daemon_threads = True
 
 event("web", "web_start", pid=os.getpid(), http_port=PORT)
 ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()
