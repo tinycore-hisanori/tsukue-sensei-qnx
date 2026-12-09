@@ -1,5 +1,6 @@
 # tsukue_rtc — WebRTC (ICE + DTLS-SRTP + H.264) sender for QNX 8 / aarch64le
 # Build on the host inside the QNX SDP env:  make -f build.mk -j8
+.DEFAULT_GOAL := all
 TP   ?= third_party
 CC    = qcc -Vgcc_ntoaarch64le
 CXX   = q++ -Vgcc_ntoaarch64le
@@ -44,6 +45,7 @@ $(OPUS_OBJ): CFLAGS = $(OPT) -DOPUS_BUILD -DVAR_ARRAYS -DHAVE_LRINTF -DHAVE_LRIN
 
 # ---------------- tsukue_rtc ----------------
 APP_OBJ := $(O)/tsukue_rtc.o
+$(O)/tsukue_rtc.o: src/hls_mux.h
 $(APP_OBJ): CXXFLAGS = $(OPT) -std=gnu++17 -D_QNX_SOURCE -DJUICE_STATIC \
   -I$(TP)/libjuice/include -I$(TP)/libsrtp/include -I$(TP)/libsrtp/crypto/include -Iconfig -I$(OH)/api/wels -I$(TP)/opus/include
 

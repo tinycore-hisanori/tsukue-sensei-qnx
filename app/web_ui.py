@@ -260,7 +260,7 @@ async function webrtc(tries,g){if(g===undefined)g=gen;         // WebRTC from ts
   if(!r.ok)throw new Error('whep '+r.status);
   await pc.setRemoteDescription({type:'answer',sdp:await r.text()});
   setTimeout(()=>{if(g===gen&&on&&pc&&pc.connectionState!='connected')mjpeg()},8000);
- }catch(e){if(g!==gen)return;if(tries<4&&on)setTimeout(()=>webrtc(tries+1,g),1500);else mjpeg()}}
+ }catch(e){if(g!==gen)return;clog({webrtc:String(e),tries});if(tries<4&&on)setTimeout(()=>webrtc(tries+1,g),1500);else mjpeg()}}
 let hlsp=null,want=(()=>{try{return localStorage.getItem('tsukue_stream')||'webrtc'}catch(e){return 'webrtc'}})();
 function modeLabel(){mode.textContent=want=='hls'?'⇄ WebRTC':'⇄ HLS'}
 modeLabel();
@@ -272,15 +272,17 @@ function loadHlsJs(){return window.Hls?Promise.resolve():new Promise((ok,ng)=>{c
 async function hlsPlay(tries,g){if(g===undefined)g=gen;        // HLS (fMP4) packaged by tsukue_rtc: works through any proxy, ~2-4 s behind
  const url='/api/possess/hls/index.m3u8';
  const shown=()=>{vid.style.display='block';cam.style.display='none';via.textContent='HLS'};
- try{await loadHlsJs()}catch(e){}
+ try{await loadHlsJs()}catch(e){clog({hls:'hls.js load failed'})}
  if(g!==gen)return;
  if(window.Hls&&Hls.isSupported()){
   hlsp=new Hls({liveSyncDurationCount:2,liveMaxLatencyDurationCount:5,maxLiveSyncPlaybackRate:1.3,manifestLoadingRetryDelay:1000,manifestLoadingMaxRetry:20});
   const me=hlsp;hlsp.on(Hls.Events.MANIFEST_PARSED,()=>{if(me!==hlsp)return;shown();vid.play().catch(()=>{})});
-  hlsp.on(Hls.Events.ERROR,(e,d)=>{if(d.fatal&&me===hlsp&&g===gen){stopRtc();if(on&&tries<5)setTimeout(()=>g===gen&&hlsPlay(tries+1,g),2000);else if(on)mjpeg()}});
+  hlsp.on(Hls.Events.ERROR,(e,d)=>{if(d.fatal||d.type=='mediaError')clog({hls:d.details,type:d.type,fatal:d.fatal,err:String(d.error||d.reason||''),ver:Hls.version});
+  if(d.fatal&&me===hlsp&&g===gen){stopRtc();if(on&&tries<5)setTimeout(()=>g===gen&&hlsPlay(tries+1,g),2000);else if(on)mjpeg()}});
   hlsp.loadSource(url);hlsp.attachMedia(vid);
  }else if(vid.canPlayType('application/vnd.apple.mpegurl')){vid.src=url;shown();vid.play().catch(()=>{})}
- else mjpeg()}
+ else{clog({hls:'no MSE and no native HLS'});mjpeg()}}
+function clog(o){try{o.ua=navigator.userAgent.slice(0,120);navigator.sendBeacon('/api/possess/clientlog',JSON.stringify(o))}catch(e){}}
 function stopRtc(){if(pc){pc.close();pc=null}if(hlsp){hlsp.destroy();hlsp=null}vid.removeAttribute('src');vid.srcObject=null;vid.muted=true;snd.textContent='🔊 音を聞く'}
 function show(s){if(s!==on){if(s){live.style.display='block';const g0=++gen;setTimeout(()=>g0===gen&&start(),1500)}else{live.style.display='none';gen++;stopRtc();cam.src='';stopSound()}}
  on=s;hd.className=s?'on':'';st.textContent=s?'憑依中：あなたが先生です':'AI先生がしゃべっています';sw.textContent=s?'AI先生にもどす':'憑依する'}
@@ -465,6 +467,14 @@ class H(BaseHTTPRequestHandler):
             if words:                          # the teacher explains the slide; a new slide cuts the old talk
                 send(VOICE_PORT, "say", text=words, emo="neutral", replace=True)
             return self._send(200, b'{"ok":true}', "application/json")
+        if u.path == "/api/possess/clientlog":   # the possess page reports player trouble (HLS/WebRTC) here
+            n = int(self.headers.get("Content-Length", 0))
+            try:
+                info = json.loads(self.rfile.read(min(n, 4096)) or b"{}")
+            except ValueError:
+                info = {}
+            event("web", "client_player", **{k: str(v)[:200] for k, v in info.items()} if isinstance(info, dict) else {})
+            return self._send(204, b"", "text/plain")
         if u.path == "/api/possess/whep":      # WebRTC offer → tsukue_rtc (127.0.0.1:5709) → answer
             n = int(self.headers.get("Content-Length", 0))
             offer = self.rfile.read(min(n, 65536))

@@ -145,7 +145,7 @@ private:
         } else {
             size_t op = b.open("Opus"); b.zero(6); b.u16(1); b.zero(8); b.u16(1); b.u16(16); b.u16(0); b.u16(0);
             b.u32(48000u << 16);
-            size_t dp = b.open("dOps"); b.u8(0); b.u8(1); b.u16(312); b.u32(16000); b.u16(0); b.u8(0); b.close(dp);
+            size_t dp = b.open("dOps"); b.u8(0); b.u8(1); b.u16(312); b.u32(48000); b.u16(0); b.u8(0); b.close(dp);   // Chrome refuses InputSampleRate 16000
             b.close(op);
         }
         b.close(sd);
