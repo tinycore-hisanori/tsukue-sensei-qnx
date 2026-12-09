@@ -47,7 +47,7 @@ $(O)/libsrtp.a:  $(SRTP_OBJ)  ; $(AR) rcs $@ $^
 $(O)/libopenh264.a: $(OH_OBJ) ; $(AR) rcs $@ $^
 
 tsukue_rtc: $(APP_OBJ) $(O)/libjuice.a $(O)/libsrtp.a $(O)/libopenh264.a
-	$(CXX) -o $@ $(APP_OBJ) $(O)/libopenh264.a $(O)/libsrtp.a $(O)/libjuice.a -lssl -lcrypto -lsocket
+	$(CXX) -o $@ $(APP_OBJ) $(O)/libopenh264.a $(O)/libsrtp.a $(O)/libjuice.a -ljpeg -lssl -lcrypto -lsocket
 
 $(O)/libsrtp/%.o: $(TP)/libsrtp/%.c
 	@mkdir -p $(dir $@)

@@ -274,6 +274,8 @@ static void finish_frame(void)
         flen = 0; ferr = 0; return;
     }
     if (yraw) {                                /* hand the newest complete frame to the writer */
+        if (flen == (size_t)watch_w * watch_h * 2 && !ferr) frames_seen++;
+        else if (verbose) { static int shown; if (shown++ < 8) fprintf(stderr, "usbcam: YUY2 frame %zu bytes (want %d), err %d\n", flen, watch_w * watch_h * 2, ferr); }
         if (flen == (size_t)watch_w * watch_h * 2 && !ferr && !ypending) {
             struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
             double dt = (now.tv_sec - live_t.tv_sec) + (now.tv_nsec - live_t.tv_nsec) / 1e9;

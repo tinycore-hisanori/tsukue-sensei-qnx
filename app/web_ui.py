@@ -5,7 +5,7 @@
   /parent  parent page: today's summary from the event log
   /plan    parent page: grade / goal (school, entrance exam, both) -> learning plan
 LAN only (no login yet) -- do not expose this port to the internet."""
-import html, json, os, time
+import urllib.request, urllib.error, html, json, os, time
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 from common import send, event, cfg, listen, possessed, set_possess, LIVE_AUDIO_PORT, AI_PORT, CAM_PORT, UI_DIR, UI_PORT, VOICE_PORT, EAR_PORT
@@ -166,7 +166,8 @@ header{position:sticky;top:0;z-index:2;padding:10px 14px;background:#2e7d5b;colo
 header.on{background:#b5462e}
 #sw{font-size:15px;padding:8px 12px;border:0;border-radius:18px;background:#fff;color:#333}
 #live{position:relative;background:#000;display:none}
-#live img{width:100%;display:block}
+#live img,#live video{width:100%;display:block}#live video{display:none}
+#via{position:absolute;left:8px;top:8px;font-size:11px;color:#fff;background:#0008;padding:1px 6px;border-radius:6px}
 #snd{position:absolute;right:8px;bottom:8px;font-size:15px;padding:8px 12px;border:0;border-radius:16px;background:#fff}
 .bar{display:flex;gap:6px;padding:8px 10px;overflow-x:auto;background:#fff;border-bottom:1px solid #ddd}
 .bar button{white-space:nowrap;font-size:14px;padding:6px 10px;border:1px solid #ccc;border-radius:14px;background:#fafafa}
@@ -182,7 +183,7 @@ textarea{width:100%;box-sizing:border-box;font-size:18px;height:64px;border-radi
 #go{width:100%;font-size:18px;padding:10px;border:0;border-radius:10px;background:#b5462e;color:#fff}
 </style>
 <header id="hd"><b id="st">AI先生がしゃべっています</b><button id="sw">憑依する</button></header>
-<div id="live"><img id="cam" alt="カメラ"><button id="snd">🔊 音を聞く</button></div>
+<div id="live"><video id="vid" autoplay playsinline muted></video><img id="cam" alt="カメラ"><span id="via"></span><button id="snd">🔊 音を聞く</button></div>
 <div class="bar" id="faces"></div>
 <div class="bar" id="colors"></div>
 <div class="bar" id="voices"></div>
@@ -216,7 +217,21 @@ function post(u,body){return fetch(u,{method:'POST',headers:{'Content-Type':'app
 function add(cls,txt,t){const d=document.createElement('div');d.className='m '+cls;
  d.innerHTML='<span class="t">'+new Date(t*1000).toLocaleTimeString().slice(0,5)+'</span>';d.appendChild(document.createTextNode(txt));
  feed.appendChild(d);window.scrollTo(0,document.body.scrollHeight)}
-function show(s){if(s!==on){if(s){live.style.display='block';cam.src='/api/possess/cam.mjpg?'+Date.now()}else{live.style.display='none';cam.src='';stopSound()}}
+let pc=null;
+function mjpeg(){vid.style.display='none';cam.style.display='block';cam.src='/api/possess/cam.mjpg?'+Date.now();via.textContent='MJPEG'}
+async function webrtc(tries){         // WebRTC from tsukue_rtc on QNX; MJPEG if it does not come up
+ try{stopRtc();pc=new RTCPeerConnection();pc.addTransceiver('video',{direction:'recvonly'});
+  pc.ontrack=e=>{vid.srcObject=e.streams[0]||new MediaStream([e.track]);vid.style.display='block';cam.style.display='none';cam.src='';via.textContent='WebRTC'};
+  pc.onconnectionstatechange=()=>{if(['failed','disconnected'].includes(pc.connectionState)&&on)setTimeout(()=>on&&webrtc(1),1500)};
+  await pc.setLocalDescription(await pc.createOffer());
+  await new Promise(r=>{if(pc.iceGatheringState=='complete')return r();pc.onicegatheringstatechange=()=>pc.iceGatheringState=='complete'&&r();setTimeout(r,1500)});
+  const r=await fetch('/api/possess/whep',{method:'POST',headers:{'Content-Type':'application/sdp'},body:pc.localDescription.sdp});
+  if(!r.ok)throw new Error('whep '+r.status);
+  await pc.setRemoteDescription({type:'answer',sdp:await r.text()});
+  setTimeout(()=>{if(on&&pc&&pc.connectionState!='connected')mjpeg()},8000);
+ }catch(e){if(tries<4&&on)setTimeout(()=>webrtc(tries+1),1500);else mjpeg()}}
+function stopRtc(){if(pc){pc.close();pc=null}vid.srcObject=null}
+function show(s){if(s!==on){if(s){live.style.display='block';setTimeout(()=>webrtc(0),1500)}else{live.style.display='none';stopRtc();cam.src='';stopSound()}}
  on=s;hd.className=s?'on':'';st.textContent=s?'憑依中：あなたが先生です':'AI先生がしゃべっています';sw.textContent=s?'AI先生にもどす':'憑依する'}
 async function poll(){try{const r=await fetch('/api/possess/feed?since='+since);const j=await r.json();show(j.on);
  for(const e of j.events){since=Math.max(since,e.t);
@@ -385,6 +400,20 @@ class H(BaseHTTPRequestHandler):
             if words:                          # the teacher explains the slide; a new slide cuts the old talk
                 send(VOICE_PORT, "say", text=words, emo="neutral", replace=True)
             return self._send(200, b'{"ok":true}', "application/json")
+        if u.path == "/api/possess/whep":      # WebRTC offer → tsukue_rtc (127.0.0.1:5709) → answer
+            n = int(self.headers.get("Content-Length", 0))
+            offer = self.rfile.read(min(n, 65536))
+            if not possessed():
+                return self._send(409, b"not possessed\n", "text/plain")
+            try:
+                req = urllib.request.Request("http://127.0.0.1:5709/whep", data=offer, method="POST",
+                                             headers={"Content-Type": "application/sdp"})
+                with urllib.request.urlopen(req, timeout=8) as r:
+                    return self._send(201, r.read(), "application/sdp")
+            except urllib.error.HTTPError as e:
+                return self._send(e.code, e.read(), "text/plain")
+            except OSError as e:
+                return self._send(503, str(e).encode(), "text/plain")
         if u.path == "/api/possess":           # 憑依モード on/off
             on = q.get("on", ["0"])[0] == "1"
             set_possess(on)

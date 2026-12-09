@@ -20,7 +20,11 @@ DARK = int(cfg("CAM_DARK", 25))            # mean brightness below this: lens co
 SNAP_FRAME = str(cfg("CAM_SNAP_FRAME", 1))  # MJPEG frame index (1 = 1920x1080 on the desk camera)
 
 LIVE = cfg("CAM_LIVE", "/dev/shmem/tsukue_live.jpg")   # 憑依モード: newest frame for the parent's phone
-LIVE_FPS = str(cfg("CAM_LIVE_FPS", 6))
+LIVE_FPS = str(cfg("CAM_LIVE_FPS", 3))     # JPEG stills while possessed (snaps + MJPEG fallback)
+RTC = f"{D}/tsukue_rtc"                      # native WebRTC sender (H.264 over DTLS-SRTP), WHEP on :5709
+RTC_FPS = str(cfg("RTC_FPS", 15))
+RTC_KBPS = str(cfg("RTC_KBPS", 700))
+YUY_FRAME = str(cfg("CAM_YUY_FRAME", 2))     # YUY2 frame index (1 = 640x480, 2 = 320x240 on the desk camera)
 mode = "watch"                               # "watch" (motion, YUYV) or "live" (MJPEG for the parent)
 last_size, last_check = 0, 0.0
 
@@ -31,18 +35,31 @@ last_summary, moved, quiet = time.time(), 0, 0
 
 def start_watch():
     global watcher
-    args = [USBCAM, "-w"] if mode == "watch" else [USBCAM, "-m", LIVE, "-r", LIVE_FPS, "-f", "3"]   # 3 = 640x480
-    watcher = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+    if mode == "watch":
+        watcher = subprocess.Popen([USBCAM, "-w"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                   text=True, bufsize=1, start_new_session=True)
+    else:   # 憑依: raw YUY2 → tsukue_rtc (WebRTC + JPEG stills + the same "M" motion lines)
+        cmd = (f"{USBCAM} -y -r {RTC_FPS} -f {YUY_FRAME} | "
+               f"{RTC} -l 127.0.0.1 -p 5709 -r {RTC_FPS} -b {RTC_KBPS} -J {LIVE} -j {LIVE_FPS}")
+        watcher = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=open("/tmp/tsukue_rtc.log", "a"),
+                                   text=True, bufsize=1, start_new_session=True)
     event("cam", "cam_watch_start", pid=watcher.pid, mode=mode)
 
 def stop_watch():
     global watcher
     if watcher and watcher.poll() is None:
-        watcher.send_signal(signal.SIGTERM)
+        try:
+            os.killpg(watcher.pid, signal.SIGTERM)  # the whole pipeline (usbcam | tsukue_rtc)
+        except OSError:
+            watcher.send_signal(signal.SIGTERM)
         try:
             watcher.wait(3)
         except subprocess.TimeoutExpired:
-            watcher.kill(); watcher.wait()
+            try:
+                os.killpg(watcher.pid, signal.SIGKILL)
+            except OSError:
+                watcher.kill()
+            watcher.wait()
     watcher = None
 
 def snap(req):
@@ -102,6 +119,8 @@ while True:
             active = change >= ACTIVE and light >= DARK
             send(WATCH_PORT, "sensor", dev="cam_desk", active=active, motion=change, light=light)
             moved += active; quiet += not active
+        elif len(parts) == 2 and parts[0] == "R":   # WebRTC session state from tsukue_rtc
+            event("cam", "rtc", state=parts[1])
         elif len(parts) == 2 and parts[0] == "J":   # live: a bigger/smaller JPEG means the picture changed
             size = int(parts[1])
             change = abs(size - last_size) * 1000 // max(last_size, 1) if last_size else 0

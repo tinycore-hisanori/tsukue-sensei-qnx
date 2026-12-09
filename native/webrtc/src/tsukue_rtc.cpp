@@ -2,6 +2,7 @@
 //
 //   usbcam -y -r 15 | tsukue_rtc [-p PORT] [-l ADDR] [-r FPS] [-b KBPS] [-P PRIO] [-H]
 //   tsukue_rtc -T 640x480 -H -l 0.0.0.0        test pattern, serves a test page on /
+//   -J FILE -j FPS: also keep FILE = newest frame as JPEG (libjpeg), for snapshots / MJPEG fallback
 //
 // The browser POSTs an SDP offer to /whep (WHEP style, offer must contain its ICE candidates),
 // we answer with H.264 and stream:  YUY2 frames → I420 → openh264 → RTP (FU-A) → SRTP → ICE.
@@ -20,6 +21,7 @@
 #include <openssl/ec.h>
 #include <openssl/rand.h>
 #include "codec_api.h"
+#include <jpeglib.h>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -47,6 +49,7 @@
 static int g_port = 5709, g_fps = 15, g_kbps = 700, g_prio = 12, g_verbose = 0, g_test_page = 0;
 static std::string g_bind = "127.0.0.1";
 static int g_test_w = 0, g_test_h = 0;
+static std::string g_jpeg_path; static double g_jpeg_fps = 3;   // -J/-j: still frames for snaps and the MJPEG fallback
 
 static void logf(const char *fmt, ...) {
     va_list ap; va_start(ap, fmt);
@@ -133,6 +136,48 @@ static void test_source() {                        // moving bars, so the decode
             }
         publish(buf.data());
         usleep(1000000 / g_fps);
+    }
+}
+
+// Keep g_jpeg_path = the newest frame as JPEG (atomic rename), at g_jpeg_fps, at normal priority.
+static void jpeg_loop() {
+    std::vector<uint8_t> yuy, row;
+    uint64_t last_no = 0;
+    while (!g_quit) {
+        {
+            std::unique_lock<std::mutex> l(g_fm);
+            g_fcv.wait_for(l, std::chrono::milliseconds(500), [&] { return g_quit || g_frame_no != last_no; });
+            if (g_quit) break;
+            if (g_frame_no == last_no) continue;
+            last_no = g_frame_no; yuy = g_frame;
+        }
+        std::string tmp = g_jpeg_path + ".tmp";
+        FILE *f = fopen(tmp.c_str(), "wb");
+        if (f) {
+            jpeg_compress_struct c; jpeg_error_mgr e;
+            c.err = jpeg_std_error(&e); jpeg_create_compress(&c); jpeg_stdio_dest(&c, f);
+            c.image_width = W; c.image_height = H; c.input_components = 3; c.in_color_space = JCS_YCbCr;
+            jpeg_set_defaults(&c); jpeg_set_quality(&c, 80, TRUE); jpeg_start_compress(&c, TRUE);
+            row.resize((size_t)W * 3);
+            while (c.next_scanline < c.image_height) {
+                const uint8_t *r = &yuy[(size_t)c.next_scanline * W * 2];
+                for (int x = 0; x < W; x += 2) {   // YUYV → YCbCr per pixel
+                    uint8_t *o = &row[(size_t)x * 3];
+                    o[0] = r[x * 2]; o[1] = r[x * 2 + 1]; o[2] = r[x * 2 + 3];
+                    o[3] = r[x * 2 + 2]; o[4] = r[x * 2 + 1]; o[5] = r[x * 2 + 3];
+                }
+                JSAMPROW rp = row.data(); jpeg_write_scanlines(&c, &rp, 1);
+            }
+            jpeg_finish_compress(&c); jpeg_destroy_compress(&c); fclose(f);
+            if (rename(tmp.c_str(), g_jpeg_path.c_str()) != 0) {   // /dev/shmem on QNX 8 refuses rename
+                FILE *in = fopen(tmp.c_str(), "rb"), *out = in ? fopen(g_jpeg_path.c_str(), "wb") : nullptr;
+                if (in && out) { char b[16384]; size_t k; while ((k = fread(b, 1, sizeof b, in)) > 0) fwrite(b, 1, k, out); }
+                if (out) fclose(out);
+                if (in) fclose(in);
+                unlink(tmp.c_str());
+            }
+        }
+        usleep((useconds_t)(1e6 / g_jpeg_fps));
     }
 }
 
@@ -634,7 +679,7 @@ static void on_signal(int) { g_quit = true; }
 
 int main(int argc, char **argv) {
     int c;
-    while ((c = getopt(argc, argv, "p:l:r:b:P:T:Hv")) != -1) {
+    while ((c = getopt(argc, argv, "p:l:r:b:P:T:HvJ:j:")) != -1) {
         switch (c) {
         case 'p': g_port = atoi(optarg); break;
         case 'l': g_bind = optarg; break;
@@ -644,8 +689,10 @@ int main(int argc, char **argv) {
         case 'T': if (sscanf(optarg, "%dx%d", &g_test_w, &g_test_h) != 2) g_test_w = 0; break;
         case 'H': g_test_page = 1; break;
         case 'v': g_verbose++; break;
+        case 'J': g_jpeg_path = optarg; break;
+        case 'j': g_jpeg_fps = atof(optarg); if (g_jpeg_fps <= 0) g_jpeg_fps = 1; break;
         default:
-            fprintf(stderr, "usage: usbcam -y | tsukue_rtc [-p port] [-l bind] [-r fps] [-b kbps] [-P prio] [-T WxH] [-H] [-v]\n");
+            fprintf(stderr, "usage: usbcam -y | tsukue_rtc [-p port] [-l bind] [-r fps] [-b kbps] [-P prio] [-T WxH] [-H] [-J jpeg -j fps] [-v]\n");
             return 1;
         }
     }
@@ -665,6 +712,8 @@ int main(int argc, char **argv) {
 
     std::thread src(g_test_w ? test_source : stdin_reader);
     std::thread enc(encoder_loop), tim(timer_loop);
+    std::thread jpg;
+    if (!g_jpeg_path.empty()) jpg = std::thread(jpeg_loop);
     while (!g_quit) {
         fd_set rf; FD_ZERO(&rf); FD_SET(ls, &rf);
         timeval tv{0, 300000};
@@ -675,6 +724,7 @@ int main(int argc, char **argv) {
     g_fcv.notify_all();
     { std::shared_ptr<Session> s; { std::lock_guard<std::mutex> l(g_sm); s = g_sess; g_sess.reset(); } destroy(s); }
     enc.join(); tim.join();
+    if (jpg.joinable()) jpg.join();
     src.detach();                                    // may be blocked in fread on stdin
     return 0;
 }
