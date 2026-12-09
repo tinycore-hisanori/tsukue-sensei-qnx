@@ -185,6 +185,7 @@ textarea{width:100%;box-sizing:border-box;font-size:18px;height:64px;border-radi
 <div id="live"><img id="cam" alt="カメラ"><button id="snd">🔊 音を聞く</button></div>
 <div class="bar" id="faces"></div>
 <div class="bar" id="colors"></div>
+<div class="bar" id="voices"></div>
 <div class="bar" id="qk"></div>
 <div id="feed"></div>
 <form id="f">
@@ -202,6 +203,12 @@ let since=0,on=false,ac=null,reader=null;const mine=new Set();
 const Q=["がんばってるね！","いま何をしてるの？","あと5分で休けいだよ","よくできました！","ちょっと休もうか","おやつあるよ"];
 const F=[["neutral","😐 ふつう"],["happy","😊 にこにこ"],["sad","😢 かなしい"],["doubt","🤔 はてな"],["angry","😠 おこる"],["sleepy","😪 ねむい"]];
 const C=["#000","#fdb8c0","#9edcea","#2c8a50","#ffe000","#000088"];
+const V=[["teacher","🗣 先生の声"],["high","⬆ たかい声"],["low","⬇ ひくい声"],["slow","🐢 ゆっくり"],["fast","🐇 はやくち"],["robot","🤖 ロボット"]];
+let style='teacher';
+for(const [k,l] of V){const b=document.createElement('button');b.type='button';b.textContent=l;b.dataset.k=k;
+ b.onclick=()=>{style=k;for(const x of voices.children)x.style.fontWeight=x.dataset.k==k?'bold':'normal';
+  for(const x of voices.children)x.style.borderColor=x.dataset.k==k?'#b5462e':'#ccc'};voices.appendChild(b)}
+voices.children[0].click();
 for(const q of Q){const b=document.createElement('button');b.type='button';b.textContent=q;b.onclick=()=>{tx.value=q};qk.appendChild(b)}
 for(const [k,l] of F){const b=document.createElement('button');b.type='button';b.textContent=l;b.onclick=()=>post('/api/possess/face?f='+k);faces.appendChild(b)}
 C.forEach((c,i)=>{const b=document.createElement('button');b.type='button';b.className='sw';b.style.background=c;b.title='色 '+i;b.onclick=()=>post('/api/possess/color?c='+i);colors.appendChild(b)});
@@ -236,7 +243,7 @@ snd.onclick=async()=>{if(reader){stopSound();return}
 sw.onclick=async()=>{await post('/api/possess?on='+(on?0:1))};
 f.onsubmit=async ev=>{ev.preventDefault();const t=tx.value.trim();if(!t)return;
  const emo=document.querySelector('input[name=emo]:checked').value;
- await post('/api/possess/say','text='+encodeURIComponent(t)+'&emo='+emo);tx.value=''};
+ await post('/api/possess/say','text='+encodeURIComponent(t)+'&emo='+emo+'&style='+style);tx.value=''};
 since=Date.now()/1000-1800;poll();
 </script></html>"""
 
@@ -402,10 +409,13 @@ class H(BaseHTTPRequestHandler):
             emo = f.get("emo", ["neutral"])[0]
             if emo not in ("neutral", "happy", "sad", "angry"):
                 emo = "neutral"
+            style = f.get("style", ["teacher"])[0]
+            if style not in ("teacher", "high", "low", "slow", "fast", "robot"):
+                style = "teacher"
             if text:
                 set_possess(True)                # every word keeps the parent in control for 10 more minutes
-                event("web", "possess_say", text=text, emo=emo)
-                send(VOICE_PORT, "say", text=text, emo=emo, replace=True, parent=True)
+                event("web", "possess_say", text=text, emo=emo, style=style)
+                send(VOICE_PORT, "say", text=text, emo=emo, style=style, replace=True, parent=True)
             return self._send(200, b'{"ok":true}', "application/json")
         if u.path == "/api/listen":            # push-to-talk (M5Stack B button)
             send(EAR_PORT, "listen")

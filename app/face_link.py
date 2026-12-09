@@ -51,24 +51,47 @@ def yomi(text):
         text = text.replace(w, YOMI[w])
     return text
 
-def synth(text, emo):
+# Voice styles (憑依モード): Open JTalk options on the same voice, plus a "robot" effect.
+#   -fm: pitch shift in half tones, -r: speed, -a: all-pass constant (voice "size")
+VOICE_STYLES = {
+    "teacher": [],
+    "high":    ["-fm", "4"],                  # たかい声
+    "low":     ["-fm", "-6", "-a", "0.58"],   # ひくい声
+    "slow":    ["-r", "0.8"],                 # ゆっくり
+    "fast":    ["-r", "1.3"],                 # はやくち
+    "robot":   ["-fm", "-2"],                 # ロボット (plus ring modulation below)
+}
+
+def robotize(pcm16k):
+    """Ring modulation at 50 Hz: the classic robot voice."""
+    import math
+    s = array.array("h", pcm16k)
+    w = [math.sin(2 * math.pi * 50 * i / 16000) for i in range(320)]
+    return array.array("h", (int(x * w[i % 320]) for i, x in enumerate(s))).tobytes()
+
+def synth(text, emo, style="teacher"):
     """Text -> 16 kHz signed 16-bit mono PCM bytes. Cached on disk."""
     text = yomi(text)
     os.makedirs(CACHE, exist_ok=True)
     v = VOICE_OF.get(emo, "neutral")
-    key = hashlib.sha1(f"{v}|{text}".encode()).hexdigest()[:16]
+    if style not in VOICE_STYLES:
+        style = "teacher"
+    key = hashlib.sha1(f"{v}|{text}".encode() if style == "teacher" else f"{v}|{style}|{text}".encode()).hexdigest()[:16]
     raw = os.path.join(CACHE, key + ".raw")
     if os.path.exists(raw):
         return open(raw, "rb").read()
     wav = f"{raw}.{threading.get_ident()}.wav"
     voice = f"{TTS_DIR}/voice/tohoku-f01-{v}.htsvoice"
-    subprocess.run(["on", "-p", f"{TTS_PRIO}r", f"{TTS_DIR}/open_jtalk", "-x", f"{TTS_DIR}/dic", "-m", voice, "-ow", wav],
+    subprocess.run(["on", "-p", f"{TTS_PRIO}r", f"{TTS_DIR}/open_jtalk", "-x", f"{TTS_DIR}/dic", "-m", voice,
+                    *VOICE_STYLES[style], "-ow", wav],
                    input=text.encode(), check=True, timeout=30)
     data = open(wav, "rb").read()
     os.remove(wav)
     s = array.array("h", data[44:])            # 48 kHz from Open JTalk -> 16 kHz (average of 3)
     out = array.array("h", ((s[i] + s[i + 1] + s[i + 2]) // 3 for i in range(0, len(s) - 2, 3)))
     pcm = out.tobytes()
+    if style == "robot":
+        pcm = robotize(pcm)
     with open(raw + ".tmp", "wb") as f:
         f.write(pcm)
     os.replace(raw + ".tmp", raw)
@@ -97,14 +120,14 @@ def warm_worker():
 
 def tts_worker():
     while True:
-        text, emo, g = todo.get()
+        text, emo, g, style = todo.get()
         t0 = time.time()
         try:
-            pcm = synth(text, emo)
+            pcm = synth(text, emo, style)
             if g != gen[0]:                     # interrupted while we were making it
                 continue
             ready.put(pcm)
-            event("face", "voice", text=text, emo=emo, sec=round(len(pcm) / 32000, 1),
+            event("face", "voice", text=text, emo=emo, style=style, sec=round(len(pcm) / 32000, 1),
                   synth_ms=int((time.time() - t0) * 1000))
         except Exception as e:                  # never let a bad sentence kill the voice
             event("face", "voice_error", text=text, error=str(e))
@@ -135,7 +158,7 @@ def say_listener():
                 drain(todo)
                 drain(ready)
                 cut.set()
-            todo.put((m["text"], m.get("emo", "neutral"), gen[0]))
+            todo.put((m["text"], m.get("emo", "neutral"), gen[0], m.get("style", "teacher")))
 
 # ---------- serial ----------
 def open_port():
@@ -331,7 +354,7 @@ def run():
                 put(fd, "F " + f)
                 revert_at = time.time() + 8 if f != "neutral" else 0
             if words:
-                todo.put((words, f or "neutral", gen[0]))
+                todo.put((words, f or "neutral", gen[0], "teacher"))
         if revert_at and time.time() > revert_at:
             revert_at = 0
             face = "neutral"
