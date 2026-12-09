@@ -34,7 +34,9 @@
 #include <unistd.h>
 #include <time.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
@@ -243,7 +245,14 @@ struct Session {
     double created = now_s();
     long sent_pkts = 0, sent_bytes = 0;
 };
-static std::mutex g_sm; static std::shared_ptr<Session> g_sess;
+static std::mutex g_sm; static std::vector<std::shared_ptr<Session>> g_sess;   // viewers (both parents may watch)
+static const size_t MAX_VIEWERS = 3;
+static std::vector<std::shared_ptr<Session>> live_sessions() {
+    std::lock_guard<std::mutex> l(g_sm);
+    std::vector<std::shared_ptr<Session>> v;
+    for (auto &s : g_sess) if (s->srtp_ready && !s->dead) v.push_back(s);
+    return v;
+}
 
 // The DTLS write side: every record OpenSSL writes goes out as one UDP datagram through ICE.
 static int bio_write(BIO *b, const char *in, int len) {
@@ -534,9 +543,9 @@ static void encoder_loop() {
             if (g_frame_no == last_no) continue;
             last_no = g_frame_no; yuy = g_frame;
         }
-        std::shared_ptr<Session> s;
-        { std::lock_guard<std::mutex> l(g_sm); s = g_sess; }
-        if (!s || !s->srtp_ready || s->dead || s->v.pt < 0) continue;
+        auto viewers = live_sessions();
+        viewers.erase(std::remove_if(viewers.begin(), viewers.end(), [](auto &v) { return v->v.pt < 0; }), viewers.end());
+        if (viewers.empty()) continue;
         double t = now_s();
         if (t < next_t) continue;                   // frame-rate cap
         next_t = (next_t && t - next_t < 0.5 ? next_t : t) + 1.0 / g_fps;
@@ -577,7 +586,9 @@ static void encoder_loop() {
                 V[(y / 2) * (W / 2) + x] = (uint8_t)((r[x * 4 + 3] + r2[x * 4 + 3] + 1) / 2);
             }
         }
-        if (s->want_idr.exchange(false)) enc->ForceIntraFrame(true);
+        bool idr = false;
+        for (auto &v : viewers) idr |= v->want_idr.exchange(false);   // a new viewer or a PLI: everyone gets a keyframe
+        if (idr) enc->ForceIntraFrame(true);
         SSourcePicture pic; memset(&pic, 0, sizeof pic);
         pic.iColorFormat = videoFormatI420; pic.iPicWidth = W; pic.iPicHeight = H;
         pic.iStride[0] = W; pic.iStride[1] = pic.iStride[2] = W / 2;
@@ -597,11 +608,13 @@ static void encoder_loop() {
                 p += len;
             }
         }
-        for (size_t k = 0; k < nals.size(); k++) send_nal(s.get(), nals[k].first, nals[k].second, k + 1 == nals.size(), ts);
+        for (auto &v : viewers)
+            for (size_t k = 0; k < nals.size(); k++) send_nal(v.get(), nals[k].first, nals[k].second, k + 1 == nals.size(), ts);
         frames++;
         if (t - last_stat >= 10) {
-            logf("sent %ld frames, %ld pkts, %.0f kbps", frames, s->sent_pkts, s->sent_bytes * 8 / 1000.0 / (t - last_stat));
-            s->sent_bytes = 0; last_stat = t;
+            logf("sent %ld frames to %zu viewer(s), %.0f kbps each", frames, viewers.size(), viewers[0]->sent_bytes * 8 / 1000.0 / (t - last_stat));
+            for (auto &v : viewers) v->sent_bytes = 0;
+            last_stat = t;
         }
     }
     if (enc) { enc->Uninitialize(); WelsDestroySVCEncoder(enc); }
@@ -624,14 +637,33 @@ static void audio_loop() {
     opus_encoder_ctl(enc, OPUS_SET_INBAND_FEC(1));
     opus_encoder_ctl(enc, OPUS_SET_PACKET_LOSS_PERC(5));
     logf("audio: Opus 16 kHz mono 24 kbps from 127.0.0.1:%d, prio %d", g_audio_port, g_audio_prio);
-    std::vector<int16_t> pcm; uint32_t ts = 0; double last_sent = 0; bool marker = true;
+    std::vector<int16_t> pcm; uint32_t ts = 0; double last_sent = 0, last_log = 0; bool marker = true;
+    float gain = 4, env = 0; int peak_in = 0, peak_out = 0;
     int16_t buf[8192];
     while (!g_quit) {
         ssize_t n = recv(fd, buf, sizeof buf, 0);
         if (n <= 0) continue;
-        std::shared_ptr<Session> s;
-        { std::lock_guard<std::mutex> l(g_sm); s = g_sess; }
-        if (!s || !s->srtp_ready || s->dead || s->a.pt < 0) { pcm.clear(); continue; }
+        auto viewers = live_sessions();
+        viewers.erase(std::remove_if(viewers.begin(), viewers.end(), [](auto &v) { return v->a.pt < 0; }), viewers.end());
+        if (viewers.empty()) { pcm.clear(); continue; }
+        // AGC: the desk mic is quiet (peaks of a few hundred). Track the loudness and lift it toward
+        // ~1/3 of full scale, at most x24, never clipping.
+        for (ssize_t i = 0; i < n / 2; i++) {
+            float x = buf[i], a = fabsf(x);
+            env = a > env ? a : env * 0.9995f;      // fast attack, ~0.1 s release at 16 kHz
+            float want = env > 30 ? 10000.0f / env : 24.0f;
+            if (want > 24) want = 24;
+            gain += (want - gain) * (want < gain ? 0.01f : 0.0005f);
+            float y = x * gain;
+            if (y > 32000) y = 32000; if (y < -32000) y = -32000;
+            if (a > peak_in) peak_in = (int)a;
+            if (fabsf(y) > peak_out) peak_out = (int)fabsf(y);
+            buf[i] = (int16_t)y;
+        }
+        if (now_s() - last_log > 10) {
+            if (g_verbose) logf("audio: peak in %d out %d, gain %.1f", peak_in, peak_out, gain);
+            last_log = now_s(); peak_in = peak_out = 0;
+        }
         pcm.insert(pcm.end(), buf, buf + n / 2);
         while (pcm.size() >= 320) {                // 20 ms at 16 kHz
             double t = now_s();
@@ -642,7 +674,7 @@ static void audio_loop() {
             uint8_t out[400];
             int k = opus_encode(enc, pcm.data(), 320, out, sizeof out);
             pcm.erase(pcm.begin(), pcm.begin() + 320);
-            if (k > 0) send_rtp(s.get(), s->a, out, (size_t)k, marker, ts);
+            if (k > 0) for (auto &v : viewers) send_rtp(v.get(), v->a, out, (size_t)k, marker, ts);
             marker = false; ts += 960; last_sent = t;      // RTP clock for Opus is always 48 kHz
         }
     }
@@ -670,22 +702,22 @@ static void timer_loop() {
     double last_sr = 0;
     while (!g_quit) {
         usleep(50000);
-        std::shared_ptr<Session> s;
-        { std::lock_guard<std::mutex> l(g_sm); s = g_sess; }
-        if (!s) continue;
+        std::vector<std::shared_ptr<Session>> all;
+        { std::lock_guard<std::mutex> l(g_sm); all = g_sess; }
+        bool sr = now_s() - last_sr >= 1.0;
+        if (sr) last_sr = now_s();
+        for (auto &s : all) {
         {
             std::lock_guard<std::mutex> l(s->m);
             if (s->ssl && !s->dtls_done && !s->dead) DTLSv1_handle_timeout(s->ssl);
         }
-        if (s->srtp_ready && now_s() - last_sr >= 1.0) {
-            last_sr = now_s();
-            send_sr(s.get(), s->v, 90000.0); send_sr(s.get(), s->a, 48000.0);
-        }
+        if (s->srtp_ready && sr) { send_sr(s.get(), s->v, 90000.0); send_sr(s.get(), s->a, 48000.0); }
         if (s->dead || (!s->srtp_ready && now_s() - s->created > 30)) {
-            logf("session closed");
+            logf("viewer closed");
             outf("R closed");
-            { std::lock_guard<std::mutex> l(g_sm); if (g_sess == s) g_sess.reset(); }
+            { std::lock_guard<std::mutex> l(g_sm); g_sess.erase(std::remove(g_sess.begin(), g_sess.end(), s), g_sess.end()); }
             destroy(s);
+        }
         }
     }
 }
@@ -743,18 +775,23 @@ static void http_client(int fd) {
     else if (method == "POST" && path == "/whep") {
         if (!W) { reply(fd, "503 Service Unavailable", "text/plain", "no camera frames yet\n"); close(fd); return; }
         std::shared_ptr<Session> old;
-        { std::lock_guard<std::mutex> l(g_sm); old = g_sess; g_sess.reset(); }
-        destroy(old);                               // one viewer at a time: the newest one wins
+        {
+            std::lock_guard<std::mutex> l(g_sm);         // full: the oldest viewer makes room
+            if (g_sess.size() >= MAX_VIEWERS) { old = g_sess.front(); g_sess.erase(g_sess.begin()); }
+        }
+        destroy(old);
         std::string answer, err;
         auto s = new_session(body, answer, err);
         if (!s) { logf("offer rejected: %s", err.c_str()); reply(fd, "400 Bad Request", "text/plain", err + "\n"); close(fd); return; }
-        { std::lock_guard<std::mutex> l(g_sm); g_sess = s; }
-        outf("R offer");
+        size_t nv;
+        { std::lock_guard<std::mutex> l(g_sm); g_sess.push_back(s); nv = g_sess.size(); }
+        outf("R offer"); logf("viewer %zu of %zu", nv, MAX_VIEWERS);
         reply(fd, "201 Created", "application/sdp", answer, "Location: whep/session\r\n");
     } else if (method == "DELETE") {
-        std::shared_ptr<Session> old;
-        { std::lock_guard<std::mutex> l(g_sm); old = g_sess; g_sess.reset(); }
-        destroy(old); outf("R closed");
+        std::vector<std::shared_ptr<Session>> all;
+        { std::lock_guard<std::mutex> l(g_sm); all.swap(g_sess); }
+        for (auto &o : all) destroy(o);
+        outf("R closed");
         reply(fd, "200 OK", "text/plain", "bye\n");
     } else reply(fd, "404 Not Found", "text/plain", "not found\n");
     close(fd);
@@ -808,7 +845,7 @@ int main(int argc, char **argv) {
         if (fd >= 0) http_client(fd);
     }
     g_fcv.notify_all();
-    { std::shared_ptr<Session> s; { std::lock_guard<std::mutex> l(g_sm); s = g_sess; g_sess.reset(); } destroy(s); }
+    { std::vector<std::shared_ptr<Session>> all; { std::lock_guard<std::mutex> l(g_sm); all.swap(g_sess); } for (auto &o : all) destroy(o); }
     enc.join(); tim.join(); aud.join();
     if (jpg.joinable()) jpg.join();
     src.detach();                                    // may be blocked in fread on stdin

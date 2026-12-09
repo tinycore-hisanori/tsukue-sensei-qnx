@@ -222,7 +222,7 @@ function mjpeg(){vid.style.display='none';cam.style.display='block';cam.src='/ap
 async function webrtc(tries){         // WebRTC from tsukue_rtc on QNX; MJPEG if it does not come up
  try{stopRtc();pc=new RTCPeerConnection();pc.addTransceiver('video',{direction:'recvonly'});pc.addTransceiver('audio',{direction:'recvonly'});
   pc.ontrack=e=>{if(e.streams[0])vid.srcObject=e.streams[0];else{if(!vid.srcObject)vid.srcObject=new MediaStream();vid.srcObject.addTrack(e.track)}vid.style.display='block';cam.style.display='none';cam.src='';via.textContent='WebRTC'};
-  pc.onconnectionstatechange=()=>{if(['failed','disconnected'].includes(pc.connectionState)&&on)setTimeout(()=>on&&webrtc(1),1500)};
+  const me=pc;pc.onconnectionstatechange=()=>{if(me===pc&&me.connectionState=='failed'&&on)setTimeout(()=>on&&me===pc&&webrtc(2),3000)};
   await pc.setLocalDescription(await pc.createOffer());
   await new Promise(r=>{if(pc.iceGatheringState=='complete')return r();pc.onicegatheringstatechange=()=>pc.iceGatheringState=='complete'&&r();setTimeout(r,1500)});
   const r=await fetch('/api/possess/whep',{method:'POST',headers:{'Content-Type':'application/sdp'},body:pc.localDescription.sdp});

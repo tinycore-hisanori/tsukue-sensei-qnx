@@ -40,7 +40,7 @@ def start_watch():
                                    text=True, bufsize=1, start_new_session=True)
     else:   # 憑依: raw YUY2 → tsukue_rtc (WebRTC + JPEG stills + the same "M" motion lines)
         cmd = (f"{USBCAM} -y -r {RTC_FPS} -f {YUY_FRAME} | "
-               f"{RTC} -l 127.0.0.1 -p 5709 -r {RTC_FPS} -b {RTC_KBPS} -J {LIVE} -j {LIVE_FPS}")
+               f"{RTC} -v -l 127.0.0.1 -p 5709 -r {RTC_FPS} -b {RTC_KBPS} -J {LIVE} -j {LIVE_FPS}")
         watcher = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=open("/tmp/tsukue_rtc.log", "a"),
                                    text=True, bufsize=1, start_new_session=True)
     event("cam", "cam_watch_start", pid=watcher.pid, mode=mode)
