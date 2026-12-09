@@ -159,45 +159,71 @@ def plan_page():
         plan_rows=rows, today_rows=today)
 
 POSSESS = """<!doctype html><html lang="ja"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>つくえ先生 憑依モード</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content"><title>つくえ先生 憑依モード</title>
 <style>
-body{font-family:sans-serif;margin:0;background:#f6f3ec;color:#333}
-header{position:sticky;top:0;z-index:2;padding:10px 14px;background:#2e7d5b;color:#fff;display:flex;justify-content:space-between;align-items:center}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font-family:sans-serif;background:#f6f3ec;color:#333;height:100dvh;overflow:hidden;
+ display:grid;grid-template-columns:1fr;grid-template-rows:auto auto auto 1fr auto;
+ grid-template-areas:"hd" "live" "ctl" "feed" "form"}
+header{grid-area:hd;padding:8px 12px;background:#2e7d5b;color:#fff;display:flex;justify-content:space-between;align-items:center;gap:8px}
 header.on{background:#b5462e}
-#sw{font-size:15px;padding:8px 12px;border:0;border-radius:18px;background:#fff;color:#333}
-#live{position:relative;background:#000;display:none}
-#live img,#live video{width:100%;display:block}#live video{display:none}
+#st{font-size:15px}
+#sw{font-size:14px;padding:7px 12px;border:0;border-radius:18px;background:#fff;color:#333;white-space:nowrap}
+#live{grid-area:live;position:relative;background:#000;display:none}
+#live img,#live video{width:100%;height:36dvh;object-fit:contain;display:block;background:#000}#live video{display:none}
 #via{position:absolute;left:8px;top:8px;font-size:11px;color:#fff;background:#0008;padding:1px 6px;border-radius:6px}
-#snd{position:absolute;right:8px;bottom:8px;font-size:15px;padding:8px 12px;border:0;border-radius:16px;background:#fff}
-.bar{display:flex;gap:6px;padding:8px 10px;overflow-x:auto;background:#fff;border-bottom:1px solid #ddd}
+#snd{position:absolute;right:8px;bottom:8px;font-size:14px;padding:7px 12px;border:0;border-radius:16px;background:#fff}
+#ctl{grid-area:ctl;background:#fff;border-bottom:1px solid #ddd}
+#tabs{display:flex;border-bottom:1px solid #eee}
+#tabs button{flex:1;font-size:13px;padding:7px 0;border:0;background:none;color:#777;border-bottom:3px solid transparent}
+#tabs button.sel{color:#b5462e;font-weight:bold;border-bottom-color:#b5462e}
+.bar{display:none;gap:6px;padding:7px 10px;overflow-x:auto;scrollbar-width:thin}
+.bar.sel{display:flex}
 .bar button{white-space:nowrap;font-size:14px;padding:6px 10px;border:1px solid #ccc;border-radius:14px;background:#fafafa}
-.sw{width:34px;height:34px;border-radius:50%;border:2px solid #999;flex:none}
-#feed{padding:10px 12px 200px}
+.sw{width:32px;height:32px;border-radius:50%;border:2px solid #999;flex:none}
+#feed{grid-area:feed;overflow-y:auto;overscroll-behavior:contain;padding:6px 12px 10px;min-height:0}
 .m{max-width:82%;margin:8px 0;padding:9px 12px;border-radius:14px;line-height:1.45;word-break:break-all}
 .kid{background:#fff;border:1px solid #ddd}.me{background:#d8f0e1;margin-left:auto}.ai{background:#eee;margin-left:auto;color:#666}
 .sys{font-size:12px;color:#888;text-align:center;max-width:100%}.t{font-size:11px;color:#999;display:block}
-form{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid #ddd;padding:8px 10px}
-textarea{width:100%;box-sizing:border-box;font-size:18px;height:64px;border-radius:10px;border:1px solid #bbb;padding:8px}
-.emo{display:flex;gap:6px;margin:6px 0}.emo label{flex:1;text-align:center;padding:6px 0;border:1px solid #bbb;border-radius:10px;font-size:14px}
+form{grid-area:form;background:#fff;border-top:1px solid #ddd;padding:6px 10px 8px;margin:0}
+.row{display:flex;gap:8px;align-items:stretch}
+textarea{flex:1;font-size:17px;height:52px;border-radius:10px;border:1px solid #bbb;padding:6px 8px;resize:none;font-family:inherit}
+#go{flex:none;width:96px;font-size:15px;border:0;border-radius:10px;background:#b5462e;color:#fff}
+.emo{display:flex;gap:6px;margin-top:6px}.emo label{flex:1;text-align:center;padding:4px 0;border:1px solid #bbb;border-radius:10px;font-size:13px}
 .emo input{display:none}.emo input:checked+span{font-weight:bold;color:#b5462e}
-#go{width:100%;font-size:18px;padding:10px;border:0;border-radius:10px;background:#b5462e;color:#fff}
+/* PC / tablet landscape: video + controls on the left, conversation on the right */
+@media (min-width:900px){
+ body{grid-template-columns:minmax(0,3fr) minmax(340px,2fr);grid-template-rows:auto auto 1fr auto;
+  grid-template-areas:"hd hd" "live feed" "ctl feed" "ctl form"}
+ #live img,#live video{height:auto;max-height:calc(100dvh - 190px)}
+ #ctl{border-bottom:0;border-right:1px solid #ddd;align-self:stretch}
+ .bar{flex-wrap:wrap;overflow:visible}
+ #feed{border-left:1px solid #ddd}
+ form{border-left:1px solid #ddd}
+}
 </style>
 <header id="hd"><b id="st">AI先生がしゃべっています</b><button id="sw">憑依する</button></header>
 <div id="live"><video id="vid" autoplay playsinline muted></video><img id="cam" alt="カメラ"><span id="via"></span><button id="snd">🔊 音を聞く</button></div>
-<div class="bar" id="faces"></div>
-<div class="bar" id="colors"></div>
-<div class="bar" id="voices"></div>
-<div class="bar" id="qk"></div>
+<div id="ctl">
+ <div id="tabs"><button type="button" data-b="qk" class="sel">定型文</button><button type="button" data-b="faces">表情</button><button type="button" data-b="colors">色</button><button type="button" data-b="voices">声</button></div>
+ <div class="bar sel" id="qk"></div>
+ <div class="bar" id="faces"></div>
+ <div class="bar" id="colors"></div>
+ <div class="bar" id="voices"></div>
+</div>
 <div id="feed"></div>
 <form id="f">
- <textarea id="tx" placeholder="ここに書くと、先生の声でしゃべります（キーボードのマイクで音声入力もOK）"></textarea>
+ <div class="row">
+  <textarea id="tx" placeholder="先生の声でしゃべります（Enterで送信・Shift+Enterで改行）"></textarea>
+  <button id="go">しゃべらせる</button>
+ </div>
  <div class="emo">
   <label><input type="radio" name="emo" value="neutral" checked><span>ふつう</span></label>
   <label><input type="radio" name="emo" value="happy"><span>うれしい</span></label>
   <label><input type="radio" name="emo" value="sad"><span>かなしい</span></label>
   <label><input type="radio" name="emo" value="angry"><span>おこる</span></label>
  </div>
- <button id="go">先生にしゃべらせる</button>
 </form>
 <script>
 let since=0,on=false,ac=null,reader=null;const mine=new Set();
@@ -210,13 +236,17 @@ for(const [k,l] of V){const b=document.createElement('button');b.type='button';b
  b.onclick=()=>{style=k;for(const x of voices.children)x.style.fontWeight=x.dataset.k==k?'bold':'normal';
   for(const x of voices.children)x.style.borderColor=x.dataset.k==k?'#b5462e':'#ccc'};voices.appendChild(b)}
 voices.children[0].click();
-for(const q of Q){const b=document.createElement('button');b.type='button';b.textContent=q;b.onclick=()=>{tx.value=q};qk.appendChild(b)}
+for(const q of Q){const b=document.createElement('button');b.type='button';b.textContent=q;b.onclick=()=>{tx.value=q;tx.focus()};qk.appendChild(b)}
 for(const [k,l] of F){const b=document.createElement('button');b.type='button';b.textContent=l;b.onclick=()=>post('/api/possess/face?f='+k);faces.appendChild(b)}
 C.forEach((c,i)=>{const b=document.createElement('button');b.type='button';b.className='sw';b.style.background=c;b.title='色 '+i;b.onclick=()=>post('/api/possess/color?c='+i);colors.appendChild(b)});
 function post(u,body){return fetch(u,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body||''})}
 function add(cls,txt,t){const d=document.createElement('div');d.className='m '+cls;
  d.innerHTML='<span class="t">'+new Date(t*1000).toLocaleTimeString().slice(0,5)+'</span>';d.appendChild(document.createTextNode(txt));
- feed.appendChild(d);window.scrollTo(0,document.body.scrollHeight)}
+ const stick=feed.scrollHeight-feed.scrollTop-feed.clientHeight<80;
+ feed.appendChild(d);if(stick)feed.scrollTop=feed.scrollHeight}
+for(const t of tabs.children)t.onclick=()=>{for(const x of tabs.children){x.classList.toggle('sel',x===t);
+ document.getElementById(x.dataset.b).classList.toggle('sel',x===t)}};
+tx.addEventListener('keydown',e=>{if(e.key=='Enter'&&!e.shiftKey&&!e.isComposing&&matchMedia('(pointer:fine)').matches){e.preventDefault();f.requestSubmit()}});
 let pc=null;
 function mjpeg(){vid.style.display='none';cam.style.display='block';cam.src='/api/possess/cam.mjpg?'+Date.now();via.textContent='MJPEG'}
 async function webrtc(tries){         // WebRTC from tsukue_rtc on QNX; MJPEG if it does not come up
