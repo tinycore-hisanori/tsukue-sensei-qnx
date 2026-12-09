@@ -7,6 +7,7 @@
 // The browser POSTs an SDP offer to /whep (WHEP style, offer must contain its ICE candidates),
 // we answer with H.264 and stream:  YUY2 frames → I420 → openh264 → RTP (FU-A) → SRTP → ICE,
 // plus Opus audio from the desk microphone (16 kHz PCM over localhost UDP from ear.py), BUNDLEd.
+// The same frames are also packaged as HLS (fMP4, ~1 s segments) at /hls/index.m3u8 while requested.
 //   ICE: libjuice   DTLS: OpenSSL (we are the DTLS server, keys via "EXTRACTOR-dtls_srtp")
 //   SRTP: libsrtp   PLI / FIR from the browser force an IDR frame.
 // stdout keeps the same "M <changed per-mille> <luma>" motion lines as `usbcam -w`, plus
@@ -22,6 +23,7 @@
 #include <openssl/ec.h>
 #include <openssl/rand.h>
 #include "codec_api.h"
+#include "hls_mux.h"
 #include <jpeglib.h>
 #include <opus.h>
 
@@ -289,6 +291,7 @@ struct Session {
     double created = now_s();
     long sent_pkts = 0, sent_bytes = 0;
 };
+static HlsMux g_hls;                               // the same frames, packaged as HLS (fMP4) on demand
 static std::mutex g_sm; static std::vector<std::shared_ptr<Session>> g_sess;   // viewers (both parents may watch)
 static const size_t MAX_VIEWERS = 3;
 static std::vector<std::shared_ptr<Session>> live_sessions() {
@@ -589,8 +592,9 @@ static void encoder_loop() {
         }
         auto viewers = live_sessions();
         viewers.erase(std::remove_if(viewers.begin(), viewers.end(), [](auto &v) { return v->v.pt < 0; }), viewers.end());
-        if (viewers.empty()) continue;
         double t = now_s();
+        bool hls = g_hls.active(t);
+        if (viewers.empty() && !hls) continue;
         if (t < next_t) continue;                   // frame-rate cap
         next_t = (next_t && t - next_t < 0.5 ? next_t : t) + 1.0 / g_fps;
 
@@ -632,6 +636,7 @@ static void encoder_loop() {
         }
         bool idr = false;
         for (auto &v : viewers) idr |= v->want_idr.exchange(false);   // a new viewer or a PLI: everyone gets a keyframe
+        if (hls && g_hls.want_idr((uint64_t)((t - t0) * 90000.0))) idr = true;   // each HLS segment opens with an IDR
         if (idr) enc->ForceIntraFrame(true);
         SSourcePicture pic; memset(&pic, 0, sizeof pic);
         pic.iColorFormat = videoFormatI420; pic.iPicWidth = W; pic.iPicHeight = H;
@@ -654,9 +659,13 @@ static void encoder_loop() {
         }
         for (auto &v : viewers)
             for (size_t k = 0; k < nals.size(); k++) send_nal(v.get(), nals[k].first, nals[k].second, k + 1 == nals.size(), ts);
+        if (hls) g_hls.video(nals, ts, info.eFrameType == videoFrameTypeIDR, W, H);
         frames++;
         if (t - last_stat >= 10) {
-            logf("sent %ld frames to %zu viewer(s), %.0f kbps each", frames, viewers.size(), viewers[0]->sent_bytes * 8 / 1000.0 / (t - last_stat));
+            if (!viewers.empty())
+                logf("sent %ld frames to %zu viewer(s), %.0f kbps each%s", frames, viewers.size(),
+                     viewers[0]->sent_bytes * 8 / 1000.0 / (t - last_stat), hls ? " + HLS" : "");
+            else logf("encoded %ld frames for HLS", frames);
             for (auto &v : viewers) v->sent_bytes = 0;
             last_stat = t;
         }
@@ -689,7 +698,8 @@ static void audio_loop() {
         if (n <= 0) continue;
         auto viewers = live_sessions();
         viewers.erase(std::remove_if(viewers.begin(), viewers.end(), [](auto &v) { return v->a.pt < 0; }), viewers.end());
-        if (viewers.empty()) { pcm.clear(); continue; }
+        bool hls = g_hls.active(now_s());
+        if (viewers.empty() && !hls) { pcm.clear(); continue; }
         // AGC: the desk mic is quiet (peaks of a few hundred). Track the loudness and lift it toward
         // ~1/3 of full scale, at most x24, never clipping.
         for (ssize_t i = 0; i < n / 2; i++) {
@@ -719,6 +729,7 @@ static void audio_loop() {
             int k = opus_encode(enc, pcm.data(), 320, out, sizeof out);
             pcm.erase(pcm.begin(), pcm.begin() + 320);
             if (k > 0) for (auto &v : viewers) send_rtp(v.get(), v->a, out, (size_t)k, marker, ts);
+            if (k > 0 && hls) g_hls.audio(out, (size_t)k, ts);
             marker = false; ts += 960; last_sent = t;      // RTP clock for Opus is always 48 kHz
         }
     }
@@ -816,6 +827,13 @@ static void http_client(int fd) {
     size_t ps = req.find(' ') + 1; std::string path = req.substr(ps, req.find(' ', ps) - ps);
     std::string body = req.substr(hend + 4);
     if (method == "GET" && path == "/" && g_test_page) reply(fd, "200 OK", "text/html; charset=utf-8", TEST_PAGE);
+    else if (method == "GET" && path.compare(0, 5, "/hls/") == 0) {   // HLS: playlist, init segment, media segments
+        g_hls.touch(now_s());
+        std::string name = path.substr(5), out, ctype;
+        if (name.find('?') != std::string::npos) name = name.substr(0, name.find('?'));
+        if (g_hls.get(name, out, ctype)) reply(fd, "200 OK", ctype.c_str(), out);
+        else reply(fd, "404 Not Found", "text/plain", "not yet\n");
+    }
     else if (method == "POST" && path == "/whep") {
         if (!W) { reply(fd, "503 Service Unavailable", "text/plain", "no camera frames yet\n"); close(fd); return; }
         std::shared_ptr<Session> old;

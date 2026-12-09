@@ -173,6 +173,7 @@ header.on{background:#b5462e}
 #live{grid-area:live;position:relative;background:#000;display:none}
 #live img,#live video{width:100%;height:36dvh;object-fit:contain;display:block;background:#000}#live video{display:none}
 #via{position:absolute;left:8px;top:8px;font-size:11px;color:#fff;background:#0008;padding:1px 6px;border-radius:6px}
+#mode{position:absolute;right:8px;top:8px;font-size:12px;padding:4px 10px;border:0;border-radius:12px;background:#fffd}
 #snd{position:absolute;right:8px;bottom:8px;font-size:14px;padding:7px 12px;border:0;border-radius:16px;background:#fff}
 #ctl{grid-area:ctl;background:#fff;border-bottom:1px solid #ddd}
 #tabs{display:flex;border-bottom:1px solid #eee}
@@ -204,7 +205,7 @@ textarea{flex:1;font-size:17px;height:52px;border-radius:10px;border:1px solid #
 }
 </style>
 <header id="hd"><b id="st">AI先生がしゃべっています</b><button id="sw">憑依する</button></header>
-<div id="live"><video id="vid" autoplay playsinline muted></video><img id="cam" alt="カメラ"><span id="via"></span><button id="snd">🔊 音を聞く</button></div>
+<div id="live"><video id="vid" autoplay playsinline muted></video><img id="cam" alt="カメラ"><span id="via"></span><button id="mode" type="button">⇄ HLS</button><button id="snd">🔊 音を聞く</button></div>
 <div id="ctl">
  <div id="tabs"><button type="button" data-b="qk" class="sel">定型文</button><button type="button" data-b="faces">表情</button><button type="button" data-b="colors">色</button><button type="button" data-b="voices">声</button></div>
  <div class="bar sel" id="qk"></div>
@@ -260,8 +261,26 @@ async function webrtc(tries){         // WebRTC from tsukue_rtc on QNX; MJPEG if
   await pc.setRemoteDescription({type:'answer',sdp:await r.text()});
   setTimeout(()=>{if(on&&pc&&pc.connectionState!='connected')mjpeg()},8000);
  }catch(e){if(tries<4&&on)setTimeout(()=>webrtc(tries+1),1500);else mjpeg()}}
-function stopRtc(){if(pc){pc.close();pc=null}vid.srcObject=null;vid.muted=true;snd.textContent='🔊 音を聞く'}
-function show(s){if(s!==on){if(s){live.style.display='block';setTimeout(()=>webrtc(0),1500)}else{live.style.display='none';stopRtc();cam.src='';stopSound()}}
+let hlsp=null,want=(()=>{try{return localStorage.getItem('tsukue_stream')||'webrtc'}catch(e){return 'webrtc'}})();
+function modeLabel(){mode.textContent=want=='hls'?'⇄ WebRTC':'⇄ HLS'}
+modeLabel();
+mode.onclick=()=>{want=want=='hls'?'webrtc':'hls';try{localStorage.setItem('tsukue_stream',want)}catch(e){};modeLabel();if(on)start()};
+function start(){stopRtc();cam.src='';if(want=='hls')hlsPlay(0);else webrtc(0)}
+function loadHlsJs(){return window.Hls?Promise.resolve():new Promise((ok,ng)=>{const sc=document.createElement('script');
+ sc.src='https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';sc.onload=ok;sc.onerror=ng;document.head.appendChild(sc)})}
+async function hlsPlay(tries){        // HLS (fMP4) packaged by tsukue_rtc: works through any proxy, ~2-4 s behind
+ const url='/api/possess/hls/index.m3u8';
+ const shown=()=>{vid.style.display='block';cam.style.display='none';via.textContent='HLS'};
+ try{await loadHlsJs()}catch(e){}
+ if(window.Hls&&Hls.isSupported()){
+  hlsp=new Hls({liveSyncDurationCount:2,liveMaxLatencyDurationCount:5,maxLiveSyncPlaybackRate:1.3,manifestLoadingRetryDelay:1000,manifestLoadingMaxRetry:20});
+  hlsp.on(Hls.Events.MANIFEST_PARSED,()=>{shown();vid.play().catch(()=>{})});
+  hlsp.on(Hls.Events.ERROR,(e,d)=>{if(d.fatal){const h=hlsp;stopRtc();if(on&&want=='hls'&&tries<5)setTimeout(()=>hlsPlay(tries+1),2000);else if(on)mjpeg()}});
+  hlsp.loadSource(url);hlsp.attachMedia(vid);
+ }else if(vid.canPlayType('application/vnd.apple.mpegurl')){vid.src=url;shown();vid.play().catch(()=>{})}
+ else mjpeg()}
+function stopRtc(){if(pc){pc.close();pc=null}if(hlsp){hlsp.destroy();hlsp=null}vid.removeAttribute('src');vid.srcObject=null;vid.muted=true;snd.textContent='🔊 音を聞く'}
+function show(s){if(s!==on){if(s){live.style.display='block';setTimeout(start,1500)}else{live.style.display='none';stopRtc();cam.src='';stopSound()}}
  on=s;hd.className=s?'on':'';st.textContent=s?'憑依中：あなたが先生です':'AI先生がしゃべっています';sw.textContent=s?'AI先生にもどす':'憑依する'}
 async function poll(){try{const r=await fetch('/api/possess/feed?since='+since);const j=await r.json();show(j.on);
  for(const e of j.events){since=Math.max(since,e.t);
@@ -275,7 +294,7 @@ async function poll(){try{const r=await fetch('/api/possess/feed?since='+since);
 }catch(x){} setTimeout(poll,1500)}
 function stopSound(){try{reader&&reader.cancel()}catch(x){};reader=null;snd.textContent='🔊 音を聞く'}
 snd.onclick=async()=>{
- if(pc&&via.textContent=='WebRTC'){vid.muted=!vid.muted;if(!vid.muted)vid.play();snd.textContent=vid.muted?'🔊 音を聞く':'🔇 音を止める';return}  // Opus over WebRTC
+ if(via.textContent=='WebRTC'||via.textContent=='HLS'){vid.muted=!vid.muted;if(!vid.muted)vid.play();snd.textContent=vid.muted?'🔊 音を聞く':'🔇 音を止める';return}  // Opus over WebRTC
  if(reader){stopSound();return}
  ac=ac||new (window.AudioContext||window.webkitAudioContext)();await ac.resume();snd.textContent='🔇 音を止める';
  const r=await fetch('/api/possess/audio');reader=r.body.getReader();let t=0,rest=new Uint8Array(0);
@@ -374,7 +393,8 @@ class H(BaseHTTPRequestHandler):
     def _send(self, code, body, ctype="text/html; charset=utf-8"):
         b = body.encode() if isinstance(body, str) else body
         self.send_response(code); self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        self.send_header("Content-Length", str(len(b))); self.send_header("Cache-Control", "no-store")
+        self.end_headers(); self.wfile.write(b)
 
     def do_GET(self):
         p = urlparse(self.path).path
@@ -398,6 +418,17 @@ class H(BaseHTTPRequestHandler):
             self._send(200, parent_page())
         elif p == "/possess":
             self._send(200, POSSESS)
+        elif p.startswith("/api/possess/hls/"):   # HLS from tsukue_rtc (127.0.0.1:5709/hls/...)
+            name = p[len("/api/possess/hls/"):]
+            if not possessed() or "/" in name or ".." in name:
+                return self._send(409, b"not possessed\n", "text/plain")
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:5709/hls/{name}", timeout=5) as r:
+                    self._send(200, r.read(), r.headers.get("Content-Type", "application/octet-stream"))
+            except urllib.error.HTTPError as e:
+                self._send(e.code, b"", "text/plain")
+            except OSError:
+                self._send(503, b"", "text/plain")
         elif p == "/api/possess/cam.mjpg":
             self.stream_cam()
         elif p == "/api/possess/audio":
