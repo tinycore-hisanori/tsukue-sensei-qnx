@@ -12,7 +12,7 @@ Then: record until the child stops talking -> whisper.cpp -> text -> ai_bridge "
 the answer is spoken by face_link. Restarted by SLM if it dies.
 """
 import array, json, os, queue, re, select, signal, socket, subprocess, threading, time
-from common import listen, send, event, cfg, rt_priority, possessed, LIVE_AUDIO_PORT, EAR_PORT, AI_PORT, VOICE_PORT, UI_DIR
+from common import listen, send, event, cfg, rt_priority, possessed, LIVE_AUDIO_PORT, RTC_AUDIO_PORT, EAR_PORT, AI_PORT, VOICE_PORT, UI_DIR
 
 D = "/data/tsukue"
 MIC_PRIO = int(cfg("MIC_PRIO", 22))         # capture: above everything but the voice stream (25)
@@ -58,6 +58,7 @@ def capture():
                     live_check, live_on = time.time(), possessed()
                 if live_on:                        # 憑依モード: the parent hears the desk
                     live.sendto(c, ("127.0.0.1", LIVE_AUDIO_PORT))
+                    live.sendto(c, ("127.0.0.1", RTC_AUDIO_PORT))   # → tsukue_rtc → Opus → WebRTC
                 s = array.array("h", c)
                 try:
                     chunks.put_nowait((time.time(), c, max(abs(x) for x in s)))

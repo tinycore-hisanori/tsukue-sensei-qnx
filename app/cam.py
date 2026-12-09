@@ -24,7 +24,7 @@ LIVE_FPS = str(cfg("CAM_LIVE_FPS", 3))     # JPEG stills while possessed (snaps 
 RTC = f"{D}/tsukue_rtc"                      # native WebRTC sender (H.264 over DTLS-SRTP), WHEP on :5709
 RTC_FPS = str(cfg("RTC_FPS", 15))
 RTC_KBPS = str(cfg("RTC_KBPS", 700))
-YUY_FRAME = str(cfg("CAM_YUY_FRAME", 2))     # YUY2 frame index (1 = 640x480, 2 = 320x240 on the desk camera)
+YUY_FRAME = str(cfg("CAM_YUY_FRAME", 1))     # YUY2 frame index (1 = 640x480, 2 = 320x240 on the desk camera)
 mode = "watch"                               # "watch" (motion, YUYV) or "live" (MJPEG for the parent)
 last_size, last_check = 0, 0.0
 

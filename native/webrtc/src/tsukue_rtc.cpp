@@ -5,7 +5,8 @@
 //   -J FILE -j FPS: also keep FILE = newest frame as JPEG (libjpeg), for snapshots / MJPEG fallback
 //
 // The browser POSTs an SDP offer to /whep (WHEP style, offer must contain its ICE candidates),
-// we answer with H.264 and stream:  YUY2 frames → I420 → openh264 → RTP (FU-A) → SRTP → ICE.
+// we answer with H.264 and stream:  YUY2 frames → I420 → openh264 → RTP (FU-A) → SRTP → ICE,
+// plus Opus audio from the desk microphone (16 kHz PCM over localhost UDP from ear.py), BUNDLEd.
 //   ICE: libjuice   DTLS: OpenSSL (we are the DTLS server, keys via "EXTRACTOR-dtls_srtp")
 //   SRTP: libsrtp   PLI / FIR from the browser force an IDR frame.
 // stdout keeps the same "M <changed per-mille> <luma>" motion lines as `usbcam -w`, plus
@@ -22,6 +23,7 @@
 #include <openssl/rand.h>
 #include "codec_api.h"
 #include <jpeglib.h>
+#include <opus.h>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -49,6 +51,7 @@
 static int g_port = 5709, g_fps = 15, g_kbps = 700, g_prio = 12, g_verbose = 0, g_test_page = 0;
 static std::string g_bind = "127.0.0.1";
 static int g_test_w = 0, g_test_h = 0;
+static int g_audio_port = 5710, g_audio_prio = 13;  // -a: 16 kHz s16 mono chunks from ear.py (UDP, localhost)
 static std::string g_jpeg_path; static double g_jpeg_fps = 3;   // -J/-j: still frames for snaps and the MJPEG fallback
 
 static void logf(const char *fmt, ...) {
@@ -63,6 +66,7 @@ static void outf(const char *fmt, ...) {          // line protocol on stdout for
     fputc('\n', stdout); fflush(stdout);
 }
 static double now_s() { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+static const double g_t0 = now_s();                // RTP clocks of both streams count from here (for lip sync)
 
 // ---------------------------------------------------------------- frames
 static int W = 0, H = 0;
@@ -225,6 +229,7 @@ static bool make_identity() {
 }
 
 // ---------------------------------------------------------------- session
+struct Stream { int pt = -1; uint32_t ssrc = 0; uint16_t seq = 0; uint32_t pkts = 0, octets = 0, last_ts = 0; std::string mid; };
 struct Session {
     juice_agent_t *agent = nullptr;
     std::mutex m;                                  // guards ssl / srtp
@@ -232,7 +237,7 @@ struct Session {
     bool dtls_done = false, srtp_ready = false;
     srtp_t tx = nullptr, rx = nullptr;
     std::string remote_fp;
-    int pt = 102; uint32_t ssrc = 0; uint16_t seq = 0;
+    Stream v, a;                                   // video (H.264) and audio (Opus), BUNDLEd on one transport
     std::atomic<bool> want_idr{true}, dead{false};
     std::mutex gm; std::condition_variable gcv; bool gathered = false;
     double created = now_s();
@@ -384,26 +389,30 @@ static std::string make_answer(std::shared_ptr<Session> s, const std::string &of
     }
     if (ufrag.empty() || pwd.empty() || fp.empty()) { err = "offer lacks ICE credentials or a sha-256 fingerprint"; return ""; }
     s->remote_fp = fp;
-    int vi = -1, pt = -1, best = -1;              // choose H.264 packetization-mode=1, prefer baseline 42e01f
-    for (size_t i = 0; i < ms.size() && vi < 0; i++) {
-        if (ms[i].type != "video") continue;
-        std::vector<int> h264;
-        for (auto &a : ms[i].attrs) {
-            int p; char codec[32];
-            if (sscanf(a.c_str(), "a=rtpmap:%d %31[^/]", &p, codec) == 2 && !strcasecmp(codec, "H264")) h264.push_back(p);
+    int vi = -1, ai = -1, vpt = -1, apt = -1, best = -1;
+    for (size_t i = 0; i < ms.size(); i++) {
+        if (ms[i].type == "video" && vi < 0) {        // H.264 packetization-mode=1, prefer baseline 42e01f
+            for (auto &a : ms[i].attrs) {
+                int p; char codec[32];
+                if (sscanf(a.c_str(), "a=rtpmap:%d %31[^/]", &p, codec) != 2 || strcasecmp(codec, "H264")) continue;
+                std::string fm;
+                for (auto &f : ms[i].attrs) if (starts(f, ("a=fmtp:" + std::to_string(p) + " ").c_str())) fm = f;
+                if (fm.find("packetization-mode=1") == std::string::npos) continue;
+                int score = fm.find("profile-level-id=42e01f") != std::string::npos ? 3
+                          : fm.find("profile-level-id=42") != std::string::npos ? 2 : 1;
+                if (score > best) { best = score; vpt = p; }
+            }
+            if (vpt >= 0) vi = (int)i;
+        } else if (ms[i].type == "audio" && ai < 0) {  // Opus
+            for (auto &a : ms[i].attrs) {
+                int p; char codec[32];
+                if (sscanf(a.c_str(), "a=rtpmap:%d %31[^/]", &p, codec) == 2 && !strcasecmp(codec, "opus")) { apt = p; ai = (int)i; break; }
+            }
         }
-        for (int p : h264) {
-            std::string fm;
-            for (auto &a : ms[i].attrs) if (starts(a, ("a=fmtp:" + std::to_string(p) + " ").c_str())) fm = a;
-            if (fm.find("packetization-mode=1") == std::string::npos) continue;
-            int score = fm.find("profile-level-id=42e01f") != std::string::npos ? 3
-                      : fm.find("profile-level-id=42") != std::string::npos ? 2 : 1;
-            if (score > best) { best = score; pt = p; }
-        }
-        if (pt >= 0) vi = (int)i;
     }
-    if (vi < 0) { err = "no H.264 (packetization-mode=1) video in the offer"; return ""; }
-    s->pt = pt;
+    if (vi < 0 && ai < 0) { err = "neither H.264 video nor Opus audio in the offer"; return ""; }
+    s->v.pt = vi >= 0 ? vpt : -1;
+    s->a.pt = ai >= 0 ? apt : -1;
 
     std::string rsdp = "a=ice-ufrag:" + ufrag + "\r\na=ice-pwd:" + pwd + "\r\n";
     for (auto &c : cands) rsdp += c + "\r\n";
@@ -415,33 +424,45 @@ static std::string make_answer(std::shared_ptr<Session> s, const std::string &of
     std::string ice;                                // keep only the attribute lines
     for (auto &l : lines_of(local)) if (starts(l, "a=")) ice += l + "\r\n";
 
-    std::string mid = ms[vi].mid.empty() ? "0" : ms[vi].mid;
+    std::string group;
+    for (size_t i = 0; i < ms.size(); i++)
+        if ((int)i == vi || (int)i == ai) group += " " + (ms[i].mid.empty() ? std::to_string(i) : ms[i].mid);
     std::string a = "v=0\r\no=tsukue " + std::to_string((unsigned)time(nullptr)) + " 2 IN IP4 127.0.0.1\r\ns=tsukue-sensei\r\nt=0 0\r\n";
-    a += "a=group:BUNDLE " + mid + "\r\na=msid-semantic: WMS tsukue\r\n";
+    a += "a=group:BUNDLE" + group + "\r\na=msid-semantic: WMS tsukue\r\n";
     for (size_t i = 0; i < ms.size(); i++) {
-        if ((int)i != vi) {                         // everything else (audio, data) is rejected for now
+        std::string mid = ms[i].mid.empty() ? std::to_string(i) : ms[i].mid;
+        if ((int)i != vi && (int)i != ai) {         // anything else (data channels, 2nd video) is rejected
             a += "m=" + ms[i].type + " 0 " + ms[i].proto + " " + ms[i].fmts + "\r\nc=IN IP4 0.0.0.0\r\n";
             if (!ms[i].mid.empty()) a += "a=mid:" + ms[i].mid + "\r\n";
             a += "a=inactive\r\n";
             continue;
         }
-        std::string P = std::to_string(pt), S = std::to_string(s->ssrc);
-        a += "m=video 9 UDP/TLS/RTP/SAVPF " + P + "\r\nc=IN IP4 0.0.0.0\r\n";
+        bool video = (int)i == vi;
+        Stream &st = video ? s->v : s->a;
+        st.mid = mid;
+        std::string P = std::to_string(st.pt), S = std::to_string(st.ssrc);
+        a += std::string("m=") + (video ? "video" : "audio") + " 9 UDP/TLS/RTP/SAVPF " + P + "\r\nc=IN IP4 0.0.0.0\r\n";
         a += "a=mid:" + mid + "\r\na=sendonly\r\na=rtcp-mux\r\n";
-        a += "a=rtpmap:" + P + " H264/90000\r\n";
-        a += "a=fmtp:" + P + " level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\n";
-        a += "a=rtcp-fb:" + P + " nack pli\r\na=rtcp-fb:" + P + " ccm fir\r\n";
+        if (video) {
+            a += "a=rtpmap:" + P + " H264/90000\r\n";
+            a += "a=fmtp:" + P + " level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\n";
+            a += "a=rtcp-fb:" + P + " nack pli\r\na=rtcp-fb:" + P + " ccm fir\r\n";
+        } else {
+            a += "a=rtpmap:" + P + " opus/48000/2\r\n";
+            a += "a=fmtp:" + P + " minptime=10;useinbandfec=1\r\n";
+        }
         a += "a=setup:passive\r\na=fingerprint:sha-256 " + g_fingerprint + "\r\n";
         a += ice;
-        a += "a=msid:tsukue desk\r\n";
-        a += "a=ssrc:" + S + " cname:tsukue-sensei\r\na=ssrc:" + S + " msid:tsukue desk\r\n";
+        std::string track = video ? "desk" : "mic";
+        a += "a=msid:tsukue " + track + "\r\n";
+        a += "a=ssrc:" + S + " cname:tsukue-sensei\r\na=ssrc:" + S + " msid:tsukue " + track + "\r\n";
     }
     return a;
 }
 
 static std::shared_ptr<Session> new_session(const std::string &offer, std::string &answer, std::string &err) {
     auto s = std::make_shared<Session>();
-    RAND_bytes((unsigned char *)&s->ssrc, 4); RAND_bytes((unsigned char *)&s->seq, 2);
+    for (Stream *st : { &s->v, &s->a }) { RAND_bytes((unsigned char *)&st->ssrc, 4); RAND_bytes((unsigned char *)&st->seq, 2); }
     juice_config_t cfg; memset(&cfg, 0, sizeof cfg);
     cfg.local_port_range_begin = 50000; cfg.local_port_range_end = 50099;
     cfg.cb_state_changed = on_state; cfg.cb_gathering_done = on_gathered; cfg.cb_recv = on_recv;
@@ -460,34 +481,35 @@ static std::shared_ptr<Session> new_session(const std::string &offer, std::strin
 }
 
 // ---------------------------------------------------------------- RTP / H.264
-static void send_rtp(Session *s, const uint8_t *payload, size_t n, bool marker, uint32_t ts,
+static void send_rtp(Session *s, Stream &st, const uint8_t *payload, size_t n, bool marker, uint32_t ts,
                      const uint8_t *pre = nullptr, size_t pren = 0) {
     uint8_t pkt[1500 + SRTP_MAX_TRAILER_LEN];
-    pkt[0] = 0x80; pkt[1] = (uint8_t)((marker ? 0x80 : 0) | s->pt);
-    uint16_t sq = s->seq++;
+    std::lock_guard<std::mutex> l(s->m);
+    if (!s->srtp_ready || s->dead || st.pt < 0) return;
+    pkt[0] = 0x80; pkt[1] = (uint8_t)((marker ? 0x80 : 0) | st.pt);
+    uint16_t sq = st.seq++;
     pkt[2] = sq >> 8; pkt[3] = sq & 0xff;
     pkt[4] = ts >> 24; pkt[5] = ts >> 16; pkt[6] = ts >> 8; pkt[7] = ts;
-    pkt[8] = s->ssrc >> 24; pkt[9] = s->ssrc >> 16; pkt[10] = s->ssrc >> 8; pkt[11] = s->ssrc;
+    pkt[8] = st.ssrc >> 24; pkt[9] = st.ssrc >> 16; pkt[10] = st.ssrc >> 8; pkt[11] = st.ssrc;
     size_t len = 12;
     if (pren) { memcpy(pkt + len, pre, pren); len += pren; }
     memcpy(pkt + len, payload, n); len += n;
     int plen = (int)len;
-    std::lock_guard<std::mutex> l(s->m);
-    if (!s->srtp_ready || s->dead) return;
     if (srtp_protect(s->tx, pkt, &plen) != srtp_err_status_ok) return;
     juice_send(s->agent, (const char *)pkt, (size_t)plen);
+    st.pkts++; st.octets += (uint32_t)(len - 12); st.last_ts = ts;
     s->sent_pkts++; s->sent_bytes += plen;
 }
 
 static void send_nal(Session *s, const uint8_t *nal, size_t n, bool last, uint32_t ts) {
     const size_t MAXP = 1150;
-    if (n <= MAXP) { send_rtp(s, nal, n, last, ts); return; }
+    if (n <= MAXP) { send_rtp(s, s->v, nal, n, last, ts); return; }
     uint8_t fu[2] = { (uint8_t)((nal[0] & 0xe0) | 28), (uint8_t)(nal[0] & 0x1f) };   // FU-A
     const uint8_t *p = nal + 1; size_t left = n - 1; bool first = true;
     while (left) {
         size_t k = left > MAXP - 2 ? MAXP - 2 : left;
         uint8_t h[2] = { fu[0], (uint8_t)(fu[1] | (first ? 0x80 : 0) | (k == left ? 0x40 : 0)) };
-        send_rtp(s, p, k, last && k == left, ts, h, 2);
+        send_rtp(s, s->v, p, k, last && k == left, ts, h, 2);
         p += k; left -= k; first = false;
     }
 }
@@ -502,7 +524,7 @@ static void encoder_loop() {
     set_rt(g_prio);
     ISVCEncoder *enc = nullptr; int enc_w = 0, enc_h = 0;
     std::vector<uint8_t> yuy, i420;
-    uint64_t last_no = 0; double t0 = now_s(), last_stat = t0, next_t = 0;
+    uint64_t last_no = 0; double t0 = g_t0, last_stat = now_s(), next_t = 0;
     long frames = 0;
     while (!g_quit) {
         {
@@ -514,7 +536,7 @@ static void encoder_loop() {
         }
         std::shared_ptr<Session> s;
         { std::lock_guard<std::mutex> l(g_sm); s = g_sess; }
-        if (!s || !s->srtp_ready || s->dead) continue;
+        if (!s || !s->srtp_ready || s->dead || s->v.pt < 0) continue;
         double t = now_s();
         if (t < next_t) continue;                   // frame-rate cap
         next_t = (next_t && t - next_t < 0.5 ? next_t : t) + 1.0 / g_fps;
@@ -585,8 +607,67 @@ static void encoder_loop() {
     if (enc) { enc->Uninitialize(); WelsDestroySVCEncoder(enc); }
 }
 
+// Audio: the desk microphone (ear.py forwards its 16 kHz capture) → Opus 20 ms frames → RTP.
+// Runs one priority above the video encoder: a late video frame is fine, a gap in the voice is not.
+static void audio_loop() {
+    set_rt(g_audio_prio);
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    sockaddr_in sa; memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET; sa.sin_port = htons(g_audio_port); inet_pton(AF_INET, "127.0.0.1", &sa.sin_addr);
+    if (bind(fd, (sockaddr *)&sa, sizeof sa)) { logf("audio: cannot bind 127.0.0.1:%d", g_audio_port); return; }
+    timeval tv{0, 300000}; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    int e = 0;
+    OpusEncoder *enc = opus_encoder_create(16000, 1, OPUS_APPLICATION_VOIP, &e);
+    if (!enc) { logf("opus: %s", opus_strerror(e)); return; }
+    opus_encoder_ctl(enc, OPUS_SET_BITRATE(24000));
+    opus_encoder_ctl(enc, OPUS_SET_COMPLEXITY(5));
+    opus_encoder_ctl(enc, OPUS_SET_INBAND_FEC(1));
+    opus_encoder_ctl(enc, OPUS_SET_PACKET_LOSS_PERC(5));
+    logf("audio: Opus 16 kHz mono 24 kbps from 127.0.0.1:%d, prio %d", g_audio_port, g_audio_prio);
+    std::vector<int16_t> pcm; uint32_t ts = 0; double last_sent = 0; bool marker = true;
+    int16_t buf[8192];
+    while (!g_quit) {
+        ssize_t n = recv(fd, buf, sizeof buf, 0);
+        if (n <= 0) continue;
+        std::shared_ptr<Session> s;
+        { std::lock_guard<std::mutex> l(g_sm); s = g_sess; }
+        if (!s || !s->srtp_ready || s->dead || s->a.pt < 0) { pcm.clear(); continue; }
+        pcm.insert(pcm.end(), buf, buf + n / 2);
+        while (pcm.size() >= 320) {                // 20 ms at 16 kHz
+            double t = now_s();
+            uint32_t wall = (uint32_t)((t - g_t0) * 48000.0);
+            if (t - last_sent > 0.3 || (int32_t)(wall - ts) > 48000 / 5 || (int32_t)(ts - wall) > 48000 / 5) {
+                ts = wall - wall % 960; marker = true;   // after a gap: realign with the video clock
+            }
+            uint8_t out[400];
+            int k = opus_encode(enc, pcm.data(), 320, out, sizeof out);
+            pcm.erase(pcm.begin(), pcm.begin() + 320);
+            if (k > 0) send_rtp(s.get(), s->a, out, (size_t)k, marker, ts);
+            marker = false; ts += 960; last_sent = t;      // RTP clock for Opus is always 48 kHz
+        }
+    }
+    opus_encoder_destroy(enc); close(fd);
+}
+
+// RTCP sender reports: map each RTP clock to wall time so the browser can line up voice and picture.
+static void send_sr(Session *s, Stream &st, double clock) {
+    if (st.pt < 0 || !st.pkts) return;
+    uint8_t p[28 + SRTP_MAX_SRTCP_TRAILER_LEN];
+    timespec rt; clock_gettime(CLOCK_REALTIME, &rt);
+    uint32_t ntp_s = (uint32_t)(rt.tv_sec + 2208988800UL), ntp_f = (uint32_t)((double)rt.tv_nsec / 1e9 * 4294967296.0);
+    uint32_t rtp = (uint32_t)((now_s() - g_t0) * clock);
+    uint32_t w[7] = { st.ssrc, ntp_s, ntp_f, rtp, st.pkts, st.octets, 0 };
+    p[0] = 0x80; p[1] = 200; p[2] = 0; p[3] = 6;
+    for (int i = 0; i < 6; i++) { p[4 + i * 4] = w[i] >> 24; p[5 + i * 4] = w[i] >> 16; p[6 + i * 4] = w[i] >> 8; p[7 + i * 4] = w[i]; }
+    int len = 28;
+    std::lock_guard<std::mutex> l(s->m);
+    if (!s->srtp_ready || s->dead) return;
+    if (srtp_protect_rtcp(s->tx, p, &len) == srtp_err_status_ok) juice_send(s->agent, (const char *)p, (size_t)len);
+}
+
 // DTLS retransmission timer and session housekeeping.
 static void timer_loop() {
+    double last_sr = 0;
     while (!g_quit) {
         usleep(50000);
         std::shared_ptr<Session> s;
@@ -595,6 +676,10 @@ static void timer_loop() {
         {
             std::lock_guard<std::mutex> l(s->m);
             if (s->ssl && !s->dtls_done && !s->dead) DTLSv1_handle_timeout(s->ssl);
+        }
+        if (s->srtp_ready && now_s() - last_sr >= 1.0) {
+            last_sr = now_s();
+            send_sr(s.get(), s->v, 90000.0); send_sr(s.get(), s->a, 48000.0);
         }
         if (s->dead || (!s->srtp_ready && now_s() - s->created > 30)) {
             logf("session closed");
@@ -612,7 +697,7 @@ static const char *TEST_PAGE =
     "<video id=v autoplay playsinline muted controls style='width:100%;background:#000'></video>"
     "<pre id=log style='padding:8px'></pre><script>"
     "const log=m=>document.getElementById('log').textContent+=m+'\\n';"
-    "(async()=>{const pc=new RTCPeerConnection();pc.addTransceiver('video',{direction:'recvonly'});"
+    "(async()=>{const pc=new RTCPeerConnection();pc.addTransceiver('video',{direction:'recvonly'});pc.addTransceiver('audio',{direction:'recvonly'});"
     "pc.ontrack=e=>{v.srcObject=e.streams[0]||new MediaStream([e.track]);log('track')};"
     "pc.oniceconnectionstatechange=()=>log('ice '+pc.iceConnectionState);"
     "pc.onconnectionstatechange=()=>log('pc '+pc.connectionState);"
@@ -679,7 +764,7 @@ static void on_signal(int) { g_quit = true; }
 
 int main(int argc, char **argv) {
     int c;
-    while ((c = getopt(argc, argv, "p:l:r:b:P:T:HvJ:j:")) != -1) {
+    while ((c = getopt(argc, argv, "p:l:r:b:P:T:HvJ:j:a:")) != -1) {
         switch (c) {
         case 'p': g_port = atoi(optarg); break;
         case 'l': g_bind = optarg; break;
@@ -690,9 +775,10 @@ int main(int argc, char **argv) {
         case 'H': g_test_page = 1; break;
         case 'v': g_verbose++; break;
         case 'J': g_jpeg_path = optarg; break;
+        case 'a': g_audio_port = atoi(optarg); break;
         case 'j': g_jpeg_fps = atof(optarg); if (g_jpeg_fps <= 0) g_jpeg_fps = 1; break;
         default:
-            fprintf(stderr, "usage: usbcam -y | tsukue_rtc [-p port] [-l bind] [-r fps] [-b kbps] [-P prio] [-T WxH] [-H] [-J jpeg -j fps] [-v]\n");
+            fprintf(stderr, "usage: usbcam -y | tsukue_rtc [-p port] [-l bind] [-r fps] [-b kbps] [-P prio] [-T WxH] [-H] [-J jpeg -j fps] [-a audio_port] [-v]\n");
             return 1;
         }
     }
@@ -711,7 +797,7 @@ int main(int argc, char **argv) {
     logf("WHEP on http://%s:%d/whep  (fingerprint %.23s…)", g_bind.c_str(), g_port, g_fingerprint.c_str());
 
     std::thread src(g_test_w ? test_source : stdin_reader);
-    std::thread enc(encoder_loop), tim(timer_loop);
+    std::thread enc(encoder_loop), tim(timer_loop), aud(audio_loop);
     std::thread jpg;
     if (!g_jpeg_path.empty()) jpg = std::thread(jpeg_loop);
     while (!g_quit) {
@@ -723,7 +809,7 @@ int main(int argc, char **argv) {
     }
     g_fcv.notify_all();
     { std::shared_ptr<Session> s; { std::lock_guard<std::mutex> l(g_sm); s = g_sess; g_sess.reset(); } destroy(s); }
-    enc.join(); tim.join();
+    enc.join(); tim.join(); aud.join();
     if (jpg.joinable()) jpg.join();
     src.detach();                                    // may be blocked in fread on stdin
     return 0;

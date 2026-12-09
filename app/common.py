@@ -10,6 +10,7 @@ VOICE_PORT = 5705    # face_link: things for the teacher to say
 EAR_PORT = 5706      # ear: "listen now" (push-to-talk)
 CAM_PORT = 5707      # cam: "snap" a photo of the notebook
 LIVE_AUDIO_PORT = 5708   # 憑依モード: raw 16 kHz mic audio, ear -> web_ui (only while possessed)
+RTC_AUDIO_PORT = 5710    # 憑依モード: the same audio, ear -> tsukue_rtc (Opus over WebRTC)
 UI_DIR = "/data/tsukue/ui"
 
 _sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

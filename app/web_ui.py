@@ -220,8 +220,8 @@ function add(cls,txt,t){const d=document.createElement('div');d.className='m '+c
 let pc=null;
 function mjpeg(){vid.style.display='none';cam.style.display='block';cam.src='/api/possess/cam.mjpg?'+Date.now();via.textContent='MJPEG'}
 async function webrtc(tries){         // WebRTC from tsukue_rtc on QNX; MJPEG if it does not come up
- try{stopRtc();pc=new RTCPeerConnection();pc.addTransceiver('video',{direction:'recvonly'});
-  pc.ontrack=e=>{vid.srcObject=e.streams[0]||new MediaStream([e.track]);vid.style.display='block';cam.style.display='none';cam.src='';via.textContent='WebRTC'};
+ try{stopRtc();pc=new RTCPeerConnection();pc.addTransceiver('video',{direction:'recvonly'});pc.addTransceiver('audio',{direction:'recvonly'});
+  pc.ontrack=e=>{if(e.streams[0])vid.srcObject=e.streams[0];else{if(!vid.srcObject)vid.srcObject=new MediaStream();vid.srcObject.addTrack(e.track)}vid.style.display='block';cam.style.display='none';cam.src='';via.textContent='WebRTC'};
   pc.onconnectionstatechange=()=>{if(['failed','disconnected'].includes(pc.connectionState)&&on)setTimeout(()=>on&&webrtc(1),1500)};
   await pc.setLocalDescription(await pc.createOffer());
   await new Promise(r=>{if(pc.iceGatheringState=='complete')return r();pc.onicegatheringstatechange=()=>pc.iceGatheringState=='complete'&&r();setTimeout(r,1500)});
@@ -230,7 +230,7 @@ async function webrtc(tries){         // WebRTC from tsukue_rtc on QNX; MJPEG if
   await pc.setRemoteDescription({type:'answer',sdp:await r.text()});
   setTimeout(()=>{if(on&&pc&&pc.connectionState!='connected')mjpeg()},8000);
  }catch(e){if(tries<4&&on)setTimeout(()=>webrtc(tries+1),1500);else mjpeg()}}
-function stopRtc(){if(pc){pc.close();pc=null}vid.srcObject=null}
+function stopRtc(){if(pc){pc.close();pc=null}vid.srcObject=null;vid.muted=true;snd.textContent='🔊 音を聞く'}
 function show(s){if(s!==on){if(s){live.style.display='block';setTimeout(()=>webrtc(0),1500)}else{live.style.display='none';stopRtc();cam.src='';stopSound()}}
  on=s;hd.className=s?'on':'';st.textContent=s?'憑依中：あなたが先生です':'AI先生がしゃべっています';sw.textContent=s?'AI先生にもどす':'憑依する'}
 async function poll(){try{const r=await fetch('/api/possess/feed?since='+since);const j=await r.json();show(j.on);
@@ -244,7 +244,9 @@ async function poll(){try{const r=await fetch('/api/possess/feed?since='+since);
   else if(e.kind=='possess_off')add('sys','AI先生にもどりました',e.t);}
 }catch(x){} setTimeout(poll,1500)}
 function stopSound(){try{reader&&reader.cancel()}catch(x){};reader=null;snd.textContent='🔊 音を聞く'}
-snd.onclick=async()=>{if(reader){stopSound();return}
+snd.onclick=async()=>{
+ if(pc&&via.textContent=='WebRTC'){vid.muted=!vid.muted;if(!vid.muted)vid.play();snd.textContent=vid.muted?'🔊 音を聞く':'🔇 音を止める';return}  // Opus over WebRTC
+ if(reader){stopSound();return}
  ac=ac||new (window.AudioContext||window.webkitAudioContext)();await ac.resume();snd.textContent='🔇 音を止める';
  const r=await fetch('/api/possess/audio');reader=r.body.getReader();let t=0,rest=new Uint8Array(0);
  while(reader){let x;try{x=await reader.read()}catch(e){break}if(x.done)break;

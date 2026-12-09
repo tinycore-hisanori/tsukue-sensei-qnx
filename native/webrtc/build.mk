@@ -33,21 +33,31 @@ $(OH_OBJ): CXXFLAGS = $(OPT) -D_QNX_SOURCE -fno-exceptions \
   -I$(OH)/processing/interface -I$(OH)/processing/src/common -I$(OH)/processing/src/adaptivequantization \
   -I$(OH)/processing/src/downsample -I$(OH)/processing/src/scrolldetection -I$(OH)/processing/src/vaacalc
 
+# ---------------- opus (audio encoder, float build) ----------------
+include $(TP)/opus/celt_sources.mk
+include $(TP)/opus/silk_sources.mk
+include $(TP)/opus/opus_sources.mk
+OPUS_SRC := $(addprefix $(TP)/opus/,$(CELT_SOURCES) $(SILK_SOURCES) $(SILK_SOURCES_FLOAT) $(OPUS_SOURCES) $(OPUS_SOURCES_FLOAT))
+OPUS_OBJ := $(patsubst $(TP)/%.c,$(O)/%.o,$(OPUS_SRC))
+$(OPUS_OBJ): CFLAGS = $(OPT) -DOPUS_BUILD -DVAR_ARRAYS -DHAVE_LRINTF -DHAVE_LRINT -D_QNX_SOURCE \
+  -I$(TP)/opus/include -I$(TP)/opus/celt -I$(TP)/opus/silk -I$(TP)/opus/silk/float -I$(TP)/opus
+
 # ---------------- tsukue_rtc ----------------
 APP_OBJ := $(O)/tsukue_rtc.o
 $(APP_OBJ): CXXFLAGS = $(OPT) -std=gnu++17 -D_QNX_SOURCE -DJUICE_STATIC \
-  -I$(TP)/libjuice/include -I$(TP)/libsrtp/include -I$(TP)/libsrtp/crypto/include -Iconfig -I$(OH)/api/wels
+  -I$(TP)/libjuice/include -I$(TP)/libsrtp/include -I$(TP)/libsrtp/crypto/include -Iconfig -I$(OH)/api/wels -I$(TP)/opus/include
 
 all: tsukue_rtc
 
-libs: $(O)/libjuice.a $(O)/libsrtp.a $(O)/libopenh264.a
+libs: $(O)/libjuice.a $(O)/libsrtp.a $(O)/libopenh264.a $(O)/libopus.a
 
 $(O)/libjuice.a: $(JUICE_OBJ) ; $(AR) rcs $@ $^
 $(O)/libsrtp.a:  $(SRTP_OBJ)  ; $(AR) rcs $@ $^
 $(O)/libopenh264.a: $(OH_OBJ) ; $(AR) rcs $@ $^
+$(O)/libopus.a:  $(OPUS_OBJ)  ; $(AR) rcs $@ $^
 
-tsukue_rtc: $(APP_OBJ) $(O)/libjuice.a $(O)/libsrtp.a $(O)/libopenh264.a
-	$(CXX) -o $@ $(APP_OBJ) $(O)/libopenh264.a $(O)/libsrtp.a $(O)/libjuice.a -ljpeg -lssl -lcrypto -lsocket
+tsukue_rtc: $(APP_OBJ) $(O)/libjuice.a $(O)/libsrtp.a $(O)/libopenh264.a $(O)/libopus.a
+	$(CXX) -o $@ $(APP_OBJ) $(O)/libopenh264.a $(O)/libopus.a $(O)/libsrtp.a $(O)/libjuice.a -ljpeg -lm -lssl -lcrypto -lsocket
 
 $(O)/libsrtp/%.o: $(TP)/libsrtp/%.c
 	@mkdir -p $(dir $@)
