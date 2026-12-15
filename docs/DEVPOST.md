@@ -17,6 +17,17 @@ AI tutors already exist, and they are smart. But a two-year study with 18 U.S. m
 
 So I built a tutor that **lives on the desk and starts the lesson itself**. It rings the bell, shows the slides, speaks, notices when the pencil stops, and calls the child back. Because it is physically there all the time, it has to behave like an appliance, not like an app. It must start at power-on and keep the timetable even when the network or the AI service fails. A child must not be able to silence it by pulling a cable. That is exactly what QNX is built for.
 
+## Claude is the brain, QNX is the body
+
+The teacher is split the way a person is: a brain that thinks, and a body with reflexes that never stop.
+
+| Role | Runs on | What it does |
+|---|---|---|
+| **Brain** — thinking and talking | **Claude** (Anthropic Messages API) | Reads the photo of the notebook and gives one hint, explains with an analogy the child likes, answers spoken questions, reviews notes |
+| **Body and reflexes** — never stopping | **QNX 8.0** on the Pi | Bell and timetable, the camera that watches the desk, voice and face, the parent's live link, and restarting anything that crashes |
+
+The brain is called only when there is something to think about. If the network or the AI goes down, the body keeps the lesson going on its own, and a built-in fallback teacher answers until the brain is back.
+
 ## What it does
 
 - **Runs the lesson.** It follows a timetable (25–45 min lessons with breaks that always come) and makes a daily plan from the Japanese national curriculum, grades 4–6, plus junior-high entrance-exam units.
@@ -100,6 +111,7 @@ Everything below runs on QNX 8.0 on the Pi. Nothing is offloaded to a Linux boar
 
 ## What's next
 
+- Give the brain more of the lesson: let Claude choose today's units, decide between a nudge, a hint or a note to the parent, and plan the next lesson from today's record. QNX keeps the final say on timing and safety.
 - Use the camera image to point at mistakes on the page (a servo-driven LED pointer, limited by a QNX resource manager so it can never aim at the child's face).
 - A daily report to the parent's phone.
 - Two-way voice in possess mode (the parent's own voice), and WebRTC from outside through a TURN server.
