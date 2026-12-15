@@ -73,6 +73,25 @@ def possessed():
     except (OSError, ValueError):
         return False
 
+PAUSE_FILE = UI_DIR + "/pause.json"
+
+def paused():
+    """True while the parent has put the desk on a break: no 「どこで止まってる？」 nudges."""
+    import json, time
+    try:
+        with open(PAUSE_FILE) as f:
+            return time.time() < json.load(f).get("until", 0)
+    except (OSError, ValueError):
+        return False
+
+def set_pause(minutes):
+    import json, os, time
+    os.makedirs(UI_DIR, exist_ok=True)
+    tmp = PAUSE_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"until": time.time() + minutes * 60 if minutes > 0 else 0}, f)
+    os.replace(tmp, PAUSE_FILE)
+
 def set_possess(on, who="parent"):
     import json, os, time
     os.makedirs(UI_DIR, exist_ok=True)

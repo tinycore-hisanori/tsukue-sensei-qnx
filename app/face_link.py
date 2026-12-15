@@ -196,6 +196,10 @@ def react(m):
         return "neutral", "つくえ先生にもどるね。"
     if k == "possess_say":                     # 憑依モード: the words come by VOICE_PORT, the face from here
         return {"happy": "happy", "sad": "sad", "angry": "angry"}.get(m.get("emo"), "neutral"), None
+    if k == "pause_on":
+        return "sleepy", f"休けいしよう。{m.get('minutes', '')}分たったら、また声をかけるね。" if m.get("minutes") else "休けいしよう。"
+    if k == "pause_off":
+        return "happy", "さあ、つづきをやろう！"
     if k == "lesson_start":
         return "happy", f"{m.get('subject','')}をはじめるよ！"
     if k == "break_start":

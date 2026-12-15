@@ -1,7 +1,7 @@
 """watch: detects stalls (pencil silent too long) and lost devices.
 Escalation: nudge -> suggest_hint -> report. Runs apart from the AI."""
 import json, os, time, socket
-from common import listen, event, send, cfg, possessed, WATCH_PORT, AI_PORT, CAM_PORT
+from common import listen, event, send, cfg, possessed, paused, WATCH_PORT, AI_PORT, CAM_PORT
 
 STALL_SEC = float(cfg("STALL_SEC", "60"))     # silence before first nudge
 DEVICE_TIMEOUT = float(cfg("DEVICE_TIMEOUT", "10"))
@@ -40,7 +40,7 @@ while True:
     for dev, t in last_seen.items():
         if dev not in lost and now - t > DEVICE_TIMEOUT:
             lost.add(dev); event("watch", "device_lost", dev=dev, silent_sec=round(now - t, 1))
-    if possessed():                           # 憑依中は親が先生: AIの「どこで止まってる？」は出さない
+    if possessed() or paused():               # 憑依中・休憩中は「どこで止まってる？」を出さない
         last_active, level = now, 0
     elif state == "lesson" and level < len(LEVELS) and now - last_active > STALL_SEC * (level + 1):
         event("watch", "stall", action=LEVELS[level], silent_sec=round(now - last_active, 1))

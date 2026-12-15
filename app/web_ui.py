@@ -8,7 +8,7 @@ LAN only (no login yet) -- do not expose this port to the internet."""
 import urllib.request, urllib.error, html, json, os, time
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
-from common import send, event, cfg, listen, possessed, set_possess, LIVE_AUDIO_PORT, AI_PORT, CAM_PORT, UI_DIR, UI_PORT, VOICE_PORT, EAR_PORT
+from common import send, event, cfg, listen, possessed, set_possess, paused, set_pause, LIVE_AUDIO_PORT, AI_PORT, CAM_PORT, UI_DIR, UI_PORT, VOICE_PORT, EAR_PORT
 import threading
 
 PORT = int(cfg("WEB_PORT", "8080"))
@@ -212,12 +212,13 @@ textarea{flex:1;font-size:17px;height:52px;border-radius:10px;border:1px solid #
 <header id="hd"><b id="st">AI先生がしゃべっています</b><button id="sw">憑依する</button></header>
 <div id="live"><video id="vid" autoplay playsinline muted></video><img id="cam" alt="カメラ"><span id="via"></span><button id="mode" type="button">⇄ HLS</button><button id="snd">🔊 音を聞く</button></div>
 <div id="ctl">
- <div id="tabs"><button type="button" data-b="qk" class="sel">定型文</button><button type="button" data-b="faces">表情</button><button type="button" data-b="colors">色</button><button type="button" data-b="voices">声</button><button type="button" data-b="lessons">教科</button></div>
+ <div id="tabs"><button type="button" data-b="qk" class="sel">定型文</button><button type="button" data-b="faces">表情</button><button type="button" data-b="colors">色</button><button type="button" data-b="voices">声</button><button type="button" data-b="lessons">教科</button><button type="button" data-b="pause">休憩</button></div>
  <div class="bar sel" id="qk"></div>
  <div class="bar" id="faces"></div>
  <div class="bar" id="colors"></div>
  <div class="bar" id="voices"></div>
  <div class="bar" id="lessons"></div>
+ <div class="bar" id="pause"></div>
 </div>
 <div id="feed"></div>
 <form id="f">
@@ -295,6 +296,9 @@ fetch('/api/possess/subjects').then(r=>r.json()).then(list=>{for(const x of list
  b.onclick=async()=>{let ok=false;try{const r=await post('/api/possess/lesson?subject='+encodeURIComponent(x.subject));ok=r.ok}catch(e){}
   add('sys',ok?'授業を「'+x.subject+'」に切りかえました（次のチャイムまで・休み時間は休み）':'切りかえは憑依中だけできます',Date.now()/1000)};
  lessons.appendChild(b)}}).catch(()=>{});
+for(const [m,l] of [[10,'☕ 10分休憩'],[30,'☕ 30分休憩'],[60,'☕ 60分休憩'],[0,'▶ 休憩おわり']]){const b=document.createElement('button');
+ b.type='button';b.textContent=l;b.onclick=async()=>{let ok=false;try{ok=(await post('/api/possess/pause?min='+m)).ok}catch(e){}
+  add('sys',ok?(m?m+'分休憩：「どこで止まってる？」は出しません':'休憩おわり：見守りを再開します'):'送れませんでした',Date.now()/1000)};pause.appendChild(b)}
 function clog(o){try{o.ua=navigator.userAgent.slice(0,120);navigator.sendBeacon('/api/possess/clientlog',JSON.stringify(o))}catch(e){}}
 function stopRtc(){if(pc){pc.close();pc=null}if(hlsp){hlsp.destroy();hlsp=null}vid.removeAttribute('src');vid.srcObject=null;vid.muted=true;snd.textContent='🔊 音を聞く'}
 function show(s){if(s!==on){if(s){live.style.display='block';const g0=++gen;setTimeout(()=>g0===gen&&start(),1500)}else{live.style.display='none';gen++;stopRtc();cam.src='';stopSound()}}
@@ -523,6 +527,14 @@ class H(BaseHTTPRequestHandler):
             if words:                          # the teacher explains the slide; a new slide cuts the old talk
                 send(VOICE_PORT, "say", text=words, emo="neutral", replace=True)
             return self._send(200, b'{"ok":true}', "application/json")
+        if u.path == "/api/possess/pause":      # 「休憩」: stop the stall nudges for N minutes (0 = back to work)
+            try:
+                mins = max(0, min(180, int(parse_qs(u.query).get("min", ["0"])[0])))
+            except ValueError:
+                mins = 0
+            set_pause(mins)
+            event("web", "pause_on" if mins else "pause_off", minutes=mins)
+            return self._send(200, json.dumps({"ok": True, "minutes": mins}), "application/json")
         if u.path == "/api/possess/lesson":     # 「教科」タブ: switch the current lesson (until the next chime)
             subj = parse_qs(u.query).get("subject", [""])[0].strip()[:12]
             if not possessed() or not subj:
