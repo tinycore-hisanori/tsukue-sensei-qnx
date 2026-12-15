@@ -39,7 +39,7 @@
 ```sh
 # 1:55 優先度を見せる（tsukue_rtc は憑依中だけ動く。12r＝映像、13r＝音声）
 pidin -p tsukue_rtc
-pidin -p face_link.py          # 音声送り 25f
+pidin -p $(pidin arg | grep app/face_link.py | grep -v grep | awk '{print $1}')   # 音声送りのスレッドが 25f
 
 # CPU を8本のループで埋めても先生の声が途切れない（最後の audio_stats の max_wait_ms と underruns を映す）
 sh /data/tsukue/tools/stress_demo.sh 8 20
