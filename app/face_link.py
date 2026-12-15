@@ -18,6 +18,7 @@ TTS_DIR = "/data/tsukue"
 CACHE = "/data/tsukue/voice_cache"
 LOG_DIR = "/data/tsukue/log"
 BEAT_TIMEOUT = 4.0
+REOPEN_AFTER = 10.0      # no heartbeat this long -> reopen /dev/serusb1 (M5Stack was unplugged and replugged)
 TTS_PRIO = int(cfg("TTS_PRIO", 15))          # speech synthesis: above ordinary work, below the audio stream
 AUDIO_PRIO = int(cfg("AUDIO_PRIO", 25))       # QNX priority of the audio thread (0 = like everyone else)
 CHUNK = 4096                                   # bytes per audio packet (0.128 s at 16 kHz / 16 bit)
@@ -317,6 +318,11 @@ def run():
         if not lost and time.time() - last_beat > BEAT_TIMEOUT:
             lost = True
             event("face", "device_lost", dev="m5face")
+        if lost and time.time() - last_beat > REOPEN_AFTER:
+            # Unplugged and plugged back in: devc-serusb gives a new port, our fd still points at the old
+            # one. Close and open again (run() is restarted by the loop below).
+            os.close(fd)
+            raise OSError("m5face silent, reopening the port")
 
         # stream audio: 2 packets up front, then one more per "K"
         if cut.is_set():
