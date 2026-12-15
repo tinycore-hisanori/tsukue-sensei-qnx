@@ -212,11 +212,12 @@ textarea{flex:1;font-size:17px;height:52px;border-radius:10px;border:1px solid #
 <header id="hd"><b id="st">AI先生がしゃべっています</b><button id="sw">憑依する</button></header>
 <div id="live"><video id="vid" autoplay playsinline muted></video><img id="cam" alt="カメラ"><span id="via"></span><button id="mode" type="button">⇄ HLS</button><button id="snd">🔊 音を聞く</button></div>
 <div id="ctl">
- <div id="tabs"><button type="button" data-b="qk" class="sel">定型文</button><button type="button" data-b="faces">表情</button><button type="button" data-b="colors">色</button><button type="button" data-b="voices">声</button></div>
+ <div id="tabs"><button type="button" data-b="qk" class="sel">定型文</button><button type="button" data-b="faces">表情</button><button type="button" data-b="colors">色</button><button type="button" data-b="voices">声</button><button type="button" data-b="lessons">教科</button></div>
  <div class="bar sel" id="qk"></div>
  <div class="bar" id="faces"></div>
  <div class="bar" id="colors"></div>
  <div class="bar" id="voices"></div>
+ <div class="bar" id="lessons"></div>
 </div>
 <div id="feed"></div>
 <form id="f">
@@ -289,6 +290,11 @@ async function hlsPlay(tries,g){if(g===undefined)g=gen;        // HLS (fMP4) pac
  }else if(vid.canPlayType('application/vnd.apple.mpegurl')){vid.src=url;shown();vid.play().catch(()=>{})}
  else{clog({hls:'no MSE and no native HLS'});mjpeg()}}
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/api/possess/pwa/sw.js',{scope:'/'}).catch(e=>clog({sw:String(e)}));
+fetch('/api/possess/subjects').then(r=>r.json()).then(list=>{for(const x of list){const b=document.createElement('button');
+ b.type='button';b.textContent=x.subject+(x.topic?'「'+x.topic+'」':'');
+ b.onclick=async()=>{let ok=false;try{const r=await post('/api/possess/lesson?subject='+encodeURIComponent(x.subject));ok=r.ok}catch(e){}
+  add('sys',ok?'授業を「'+x.subject+'」に切りかえました（次のチャイムまで・休み時間は休み）':'切りかえは憑依中だけできます',Date.now()/1000)};
+ lessons.appendChild(b)}}).catch(()=>{});
 function clog(o){try{o.ua=navigator.userAgent.slice(0,120);navigator.sendBeacon('/api/possess/clientlog',JSON.stringify(o))}catch(e){}}
 function stopRtc(){if(pc){pc.close();pc=null}if(hlsp){hlsp.destroy();hlsp=null}vid.removeAttribute('src');vid.srcObject=null;vid.muted=true;snd.textContent='🔊 音を聞く'}
 function show(s){if(s!==on){if(s){live.style.display='block';const g0=++gen;setTimeout(()=>g0===gen&&start(),1500)}else{live.style.display='none';gen++;stopRtc();cam.src='';stopSound()}}
@@ -400,6 +406,33 @@ def narration(sl):
         return sl.get("title", "") + "。" + "。".join(sl.get("lines", []))
     return sl.get("title", "")
 
+def _jload(path, default):
+    try:
+        return json.load(open(path, encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def lesson_subjects():
+    """Subjects for the 「教科」 buttons: today's plan + units with hand-made decks."""
+    out = []
+    plan = _jload("/data/tsukue/plan.json", {"subjects": []})
+    for s_ in [x.get("subject") for x in plan.get("subjects", [])] + list(cfg("PIN_UNITS", {}).keys()) + ["国語", "算数", "理科", "社会"]:
+        if s_ and s_ not in out:
+            out.append(s_)
+    return [{"subject": s_, "topic": lesson_topic(s_)} for s_ in out]
+
+
+def lesson_topic(subj):
+    pin = cfg("PIN_UNITS", {}).get(subj)
+    if pin:
+        return pin
+    for x in _jload("/data/tsukue/plan.json", {"subjects": []}).get("subjects", []):
+        if x.get("subject") == subj:
+            return x.get("school_unit") or x.get("review_unit") or ""
+    return ""
+
+
 class H(BaseHTTPRequestHandler):
     def _send(self, code, body, ctype="text/html; charset=utf-8", headers=None):
         b = body.encode() if isinstance(body, str) else body
@@ -431,6 +464,8 @@ class H(BaseHTTPRequestHandler):
             self._send(200, parent_page())
         elif p == "/possess":
             self._send(200, POSSESS)
+        elif p == "/api/possess/subjects":
+            self._send(200, json.dumps(lesson_subjects(), ensure_ascii=False), "application/json")
         elif p.startswith("/api/possess/pwa/"):   # PWA: manifest, service worker, icons (app/pwa/)
             name = p[len("/api/possess/pwa/"):]
             types = {".webmanifest": "application/manifest+json", ".js": "text/javascript", ".png": "image/png"}
@@ -488,6 +523,15 @@ class H(BaseHTTPRequestHandler):
             if words:                          # the teacher explains the slide; a new slide cuts the old talk
                 send(VOICE_PORT, "say", text=words, emo="neutral", replace=True)
             return self._send(200, b'{"ok":true}', "application/json")
+        if u.path == "/api/possess/lesson":     # 「教科」タブ: switch the current lesson (until the next chime)
+            subj = parse_qs(u.query).get("subject", [""])[0].strip()[:12]
+            if not possessed() or not subj:
+                return self._send(409, b'{"ok":false}', "application/json")
+            topic = lesson_topic(subj)
+            with open(os.path.join(UI_DIR, "lesson_override.json"), "w") as f:
+                json.dump({"subject": subj, "topic": topic, "at": time.time()}, f, ensure_ascii=False)
+            event("web", "lesson_switch", subject=subj, topic=topic)
+            return self._send(200, json.dumps({"ok": True, "subject": subj, "topic": topic}, ensure_ascii=False), "application/json")
         if u.path == "/api/possess/clientlog":   # the possess page reports player trouble (HLS/WebRTC) here
             n = int(self.headers.get("Content-Length", 0))
             try:

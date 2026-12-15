@@ -9,6 +9,18 @@ from common import event, send, cfg, WATCH_PORT
 SPEED = float(cfg("SPEED", "1"))
 CONF = cfg("SCHEDULE", "/data/tsukue/app/schedule.json")
 STATE = "/data/tsukue/state.json"
+OVERRIDE = "/data/tsukue/ui/lesson_override.json"   # 憑依ページの「教科」ボタン: {subject, topic, at}
+
+
+def override_for(seg_start):
+    """The subject a parent picked during this lesson, if any (it lasts until the next chime)."""
+    try:
+        o = json.load(open(OVERRIDE))
+        if o.get("subject") and o.get("at", 0) >= seg_start:
+            return o
+    except (OSError, ValueError):
+        pass
+    return None
 
 with open(CONF) as f:
     plan = json.load(f)
@@ -41,8 +53,12 @@ for kind, i, minutes in segs:
     if elapsed_min() >= end:          # this segment is already over
         t = end; continue
     p = plan["periods"][i - 1]
+    seg_start = start + t * 60 / SPEED            # wall-clock time this segment began
     if kind == "lesson":
         state = {"state": "lesson", "period": i, "subject": p["subject"], "topic": p.get("topic", "")}
+        o = override_for(seg_start)
+        if o:
+            state.update(subject=o["subject"], topic=o.get("topic", ""))
         if elapsed_min() < t + 0.01:  # fresh start of the segment
             event("sched", "chime", label="start")
         event("sched", "lesson_start", resumed=elapsed_min() > t + 0.01, **state)
@@ -54,6 +70,10 @@ for kind, i, minutes in segs:
     while elapsed_min() < end:        # sleep in short steps; keep watch informed
         time.sleep(min(1.0, (end - elapsed_min()) * 60 / SPEED))
         if kind == "lesson":
+            o = override_for(seg_start)
+            if o and (o["subject"], o.get("topic", "")) != (state["subject"], state["topic"]):
+                state.update(subject=o["subject"], topic=o.get("topic", ""))
+                event("sched", "lesson_start", switched=True, **state)   # the face says 「◯◯をはじめるよ！」
             send(WATCH_PORT, "lesson_state", **state)
     t = end
 
