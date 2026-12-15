@@ -3,7 +3,7 @@
 英語版 `docs/DEVPOST.md` の日本語訳です。中身は同じです。
 
 - **部門:** Robotics & Medical
-- **ボーナス賞:** Best Use of QNX-specific Technologies
+- **ボーナス賞:** Best Use of QNX-specific Technologies、Best Codelab/Tutorial（Codelab 2本：[QNX 8.0 で WebRTC と HLS を直接配信](codelab/webrtc-on-qnx8.md)、[QNX 8.0 で USB カメラのドライバーを書く](codelab/uvc-webcam-on-qnx8.md)）
 - **ターゲット:** Raspberry Pi 4（8GB）、QNX SDP 8.0（QNX Everywhere のクイックスタートイメージ）、aarch64le
 - **リポジトリ:** https://github.com/tinycore-hisanori/tsukue-sensei-qnx（MIT）
 
@@ -44,8 +44,13 @@
   - ヒントは1つずつ、小4の言葉で出します。
   - ノートが読めないときは「もう一度見せて」と言います。
 - **話しかけられる。**
-  - Bボタンを押して声で質問すると、約2秒で答えます。
-  - 声は自作のUSBマイクのドライバーで録り、Pi の上の whisper.cpp で文字にして、AIが答えます。
+  - 「つくえ先生！」と呼ぶ（またはBボタンを押す）と「なあに？」と返事をし、続けて声で質問すると約2秒で答えます。
+  - 声は自作のUSBマイクのドライバーで録り、Pi の上の whisper.cpp で文字にします。呼びかけは小さいモデルでずっと聞き、質問は大きいモデルで正確に文字にします。
+- **親が外から先生に「憑依」できる。**
+  - 親はスマホで憑依ページを開きます（ホーム画面に追加してアプリのようにも使えます）。机の映像と子どもの声をリアルタイムで見聞きでき、打った文章は先生の声でしゃべります。
+  - 先生の表情・顔の色・声（ロボット声など6種類）を変えたり、授業の教科を切り替えたり、10・30・60分の休憩にしたりできます。親が話している間、AIは黙ります。
+  - **映像と音声は QNX から直接 WebRTC で送ります**（H.264＋Opus、DTLS-SRTP）。遅れは約0.3秒で、間に変換サーバーはありません。同じ映像を **HLS** にも切り出すので、どんなHTTPSの経路でも、VLC でも見られます。
+  - 家の外からは、Pi が小さなVPSへ外向きのSSHトンネルを張り、VPSの nginx が HTTPS とパスワードで守ります。家のルーターには穴を開けません。
 - **親に報告する。**
   - 親のページに、時間割、クイズの結果、止まった回数、質問した回数と内容が出ます。
 - **小学生向けのノート指導。**
@@ -60,7 +65,9 @@
 | USBカメラのドライバー（UVC）。PROBE/COMMIT で MJPEG または YUY2 を決め、高帯域の等時転送（1マイクロフレームあたり 3×1024 バイト）を読みます。パケットの頭の情報からコマを組み立て、足りない JPEG のハフマン表を足します。動き検知用の見張りモードもあります | libusbdi | `native/usbcam/usbcam.c` |
 | USBマイクのドライバー（UAC1）。標準の io-snd がこのマイクを認識できなかったので自作しました。48kHz を 16kHz に変換します | libusbdi の等時転送 | `native/usbmic/usbmic.c` |
 | 時計。Pi に時計がないので I2C に DS3231 を足しました。起動時に時刻を合わせるので、ネットがなくても時間割が正しく動きます | `devctl(DCMD_I2C_*)` | `native/rtc/ds3231.c` |
-| 落ちても戻る仕組み。9つのプロセスを SLM で起動して見張ります。AIを kill しても約1秒で戻り、その間もチャイム・休憩・見張りは動き続けます | SLM（`repair=restart`） | `app/slm-tsukue.xml`、`system/boot.sh` |
+| QNX から直接 WebRTC と HLS（`tsukue_rtc`）。ICE・DTLS・SRTP、H.264 と Opus の圧縮、RTP への分割を、Pi の1つのプロセスで全部やります。ブラウザへ直接送り（WHEP 方式の POST）、同じ映像を fMP4 の HLS にもします。最大3人まで同時に見られ、PLI でキーフレームを出し、RTCP SR で映像と音声をそろえます | libjuice、libsrtp 2.7、openh264、libopus、libjpeg を qcc でビルド、OpenSSL は SDP 付属、`-lsocket` | `native/webrtc/src/tsukue_rtc.cpp`、`native/webrtc/src/hls_mux.h`、`native/webrtc/build.mk` |
+| 人が気づく所にリアルタイム優先度。M5Stack への音声送り FIFO 25、マイク取り込み FIFO 22、WebRTC の音声 RR 13（映像 RR 12 より上）、音声認識 8、AI 9。CPU を使い切るループを8本動かしても、音声スレッドの最大待ち時間は **0.0ms**（優先度なしでは 32ms） | `pthread_setschedparam`、`sched_setscheduler`、`on -p` | `app/face_link.py`、`app/ear.py`、`tsukue_rtc.cpp` の `set_rt`、`tools/stress_demo.sh` |
+| 落ちても戻る仕組み。カメラの配信と外とのトンネルを含む10のプロセスを SLM で起動して見張ります。AIを kill しても約1秒で戻り、その間もチャイム・休憩・見張りは動き続けます | SLM（`repair=restart`） | `app/slm-tsukue.xml`、`system/boot.sh` |
 | 起動の手順。電源を入れると、RTC → 時刻合わせ → SLM → カメラを自作ドライバー用に空ける → Weston のキオスク画面にスライド、の順に進みます | `post_startup.sh`、`slm -n`、Weston kiosk-shell | `system/` |
 | QNX の上での音声合成。Open JTalk と hts_engine を qcc でビルドしました。直したのは1行だけ（`fpos_t.__pos` を `ftell()` に） | QNX SDP のツールチェーン | `native/openjtalk/` |
 | QNX の上での音声認識。whisper.cpp を qcc でビルドし、サーバーとして常駐させています。計算する範囲を声の長さに合わせて、約5倍速くしました | QNX SDP のツールチェーン | `native/whisper/` |
@@ -76,6 +83,10 @@
   - そのあと、カメラが正常に送ってくる空のパケットを失敗と勘違いしていました。
   - どちらも、生データをファイルに書き出して解析して見つけました。
   - QNX 標準の sensor サービスが全部のUSBカメラをつかむので、起動時に外しています。
+- **QNX で WebRTC**：QNX に移植された WebRTC の部品がないので、小さな C のライブラリを組み合わせ、接続の手続き・DTLS のつなぎ・RTP は自分で書きました。
+  - 640×480 の生の映像（YUY2）はカメラの中であふれ、コマが1/3ずれました。MJPEG で受けて Pi で展開して解決しました。
+  - 同じカメラを2つのプロセスが同時に使うと、USB の仕組み（io-usb-otg）ごと消えました。usbcam にファイルロックを入れて防ぎ、消えても `usb_start.sh` で再起動なしに戻せるようにしました。
+  - Chrome が HLS を受け付けない原因は、音声の設定欄（dOps）の 16000Hz でした。自分のファイルと ffmpeg のファイルをヘッドレス Chrome に入れて、箱ごとに比べて見つけました。
 - **AIの返事が空になる**：モデルが、見えないところで考える段階に上限の分を全部使っていました。短い返事では、考える段階を切りました。
 - **返事に11秒かかる**：DHCP でもらった DNS の1番目が応答しないサーバーで、毎回10秒待っていました。直して約2秒になりました。
 
@@ -83,4 +94,5 @@
 
 - **指し棒**：カメラ画像でノートの間違いを、サーボで動くLEDで指します。子どもの顔には向けないように、QNX のリソースマネージャで動く範囲を制限します。
 - **親への報告**：親のスマホに毎日報告を送ります。
+- **憑依モードの強化**：親の生の声で話せる双方向の音声と、TURN サーバー経由で外からも WebRTC で見られるようにします。
 - **広げる**：学年と言語を増やします。単元表とスライドはただの JSON です。
