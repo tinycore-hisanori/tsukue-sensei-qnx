@@ -3,6 +3,8 @@
 A study companion for an elementary-school kid, built for the **QNX Global Hackathon 2026**.
 It runs on a **Raspberry Pi 4 with QNX 8.0** and talks through an **M5Stack** face.
 
+**Demo video:** _YouTube link will be added here_
+
 - Plans the day's lessons from the Japanese school curriculum (grades 4–6) plus entrance-exam (中学受験) units
 - Shows illustrated slides on an HDMI monitor in kiosk mode, and narrates each slide
 - Notices when the child is stuck, gives hints, and reports to the parent
