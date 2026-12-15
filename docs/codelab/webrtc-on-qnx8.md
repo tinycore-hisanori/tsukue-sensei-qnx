@@ -1,5 +1,7 @@
 # Codelab: Stream live video and audio to a browser with WebRTC — natively on QNX 8.0
 
+日本語版: [webrtc-on-qnx8_ja.md](webrtc-on-qnx8_ja.md)
+
 **A Raspberry Pi 4 running QNX 8.0 sends its USB camera and microphone straight to a phone's browser: H.264 + Opus over DTLS-SRTP. There is no gateway, no Linux box and no media server in between. About 1,100 lines of C++.**
 
 | | |
