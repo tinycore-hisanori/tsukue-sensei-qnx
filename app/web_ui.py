@@ -261,7 +261,8 @@ async function webrtc(tries,g){if(g===undefined)g=gen;         // WebRTC from ts
   await pc.setRemoteDescription({type:'answer',sdp:await r.text()});
   setTimeout(()=>{if(g===gen&&on&&pc&&pc.connectionState!='connected')mjpeg()},8000);
  }catch(e){if(g!==gen)return;clog({webrtc:String(e),tries});if(tries<4&&on)setTimeout(()=>webrtc(tries+1,g),1500);else mjpeg()}}
-let hlsp=null,want=(()=>{try{return localStorage.getItem('tsukue_stream')||'webrtc'}catch(e){return 'webrtc'}})();
+const lan=/^(localhost|127\\.|10\\.|192\\.168\\.|172\\.(1[6-9]|2\\d|3[01])\\.)|\\.local$/.test(location.hostname);
+let hlsp=null,want=(()=>{try{return localStorage.getItem('tsukue_stream')||(lan?'webrtc':'hls')}catch(e){return lan?'webrtc':'hls'}})();  // outside the home: HLS (no TURN needed)
 function modeLabel(){mode.textContent=want=='hls'?'⇄ WebRTC':'⇄ HLS'}
 modeLabel();
 mode.onclick=()=>{want=want=='hls'?'webrtc':'hls';try{localStorage.setItem('tsukue_stream',want)}catch(e){};modeLabel();if(on)start()};

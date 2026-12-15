@@ -44,4 +44,9 @@
     <SLM:args>/data/tsukue/app/ear.py</SLM:args>
     <SLM:repair>restart</SLM:repair>
   </SLM:component>
+  <SLM:component name="tunnel">
+    <SLM:command>/usr/bin/python3</SLM:command>
+    <SLM:args>/data/tsukue/app/tunnel.py</SLM:args>
+    <SLM:repair>restart</SLM:repair>
+  </SLM:component>
 </SLM:system>
