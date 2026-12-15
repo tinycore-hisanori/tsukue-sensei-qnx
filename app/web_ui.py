@@ -160,6 +160,11 @@ def plan_page():
 
 POSSESS = """<!doctype html><html lang="ja"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content"><title>つくえ先生 憑依モード</title>
+<link rel="manifest" href="/api/possess/pwa/manifest.webmanifest" crossorigin="use-credentials">
+<meta name="theme-color" content="#b5462e">
+<meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="つくえ先生"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="apple-touch-icon" href="/api/possess/pwa/apple-touch-icon.png"><link rel="icon" href="/api/possess/pwa/icon-192.png">
 <style>
 *{box-sizing:border-box}
 html,body{height:100%;margin:0}
@@ -283,6 +288,7 @@ async function hlsPlay(tries,g){if(g===undefined)g=gen;        // HLS (fMP4) pac
   hlsp.loadSource(url);hlsp.attachMedia(vid);
  }else if(vid.canPlayType('application/vnd.apple.mpegurl')){vid.src=url;shown();vid.play().catch(()=>{})}
  else{clog({hls:'no MSE and no native HLS'});mjpeg()}}
+if('serviceWorker' in navigator)navigator.serviceWorker.register('/api/possess/pwa/sw.js',{scope:'/'}).catch(e=>clog({sw:String(e)}));
 function clog(o){try{o.ua=navigator.userAgent.slice(0,120);navigator.sendBeacon('/api/possess/clientlog',JSON.stringify(o))}catch(e){}}
 function stopRtc(){if(pc){pc.close();pc=null}if(hlsp){hlsp.destroy();hlsp=null}vid.removeAttribute('src');vid.srcObject=null;vid.muted=true;snd.textContent='🔊 音を聞く'}
 function show(s){if(s!==on){if(s){live.style.display='block';const g0=++gen;setTimeout(()=>g0===gen&&start(),1500)}else{live.style.display='none';gen++;stopRtc();cam.src='';stopSound()}}
@@ -395,10 +401,12 @@ def narration(sl):
     return sl.get("title", "")
 
 class H(BaseHTTPRequestHandler):
-    def _send(self, code, body, ctype="text/html; charset=utf-8"):
+    def _send(self, code, body, ctype="text/html; charset=utf-8", headers=None):
         b = body.encode() if isinstance(body, str) else body
         self.send_response(code); self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(b))); self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(b)))
+        for k, v in (headers or {"Cache-Control": "no-store"}).items():
+            self.send_header(k, v)
         self.end_headers(); self.wfile.write(b)
 
     def do_GET(self):
@@ -423,6 +431,18 @@ class H(BaseHTTPRequestHandler):
             self._send(200, parent_page())
         elif p == "/possess":
             self._send(200, POSSESS)
+        elif p.startswith("/api/possess/pwa/"):   # PWA: manifest, service worker, icons (app/pwa/)
+            name = p[len("/api/possess/pwa/"):]
+            types = {".webmanifest": "application/manifest+json", ".js": "text/javascript", ".png": "image/png"}
+            ext = os.path.splitext(name)[1]
+            path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pwa", name)
+            if "/" in name or ext not in types or not os.path.isfile(path):
+                return self._send(404, b"", "text/plain")
+            hdr = {"Cache-Control": "no-cache" if ext != ".png" else "max-age=86400"}
+            if name == "sw.js":
+                hdr["Service-Worker-Allowed"] = "/"   # lets it control /possess from under /api/possess/pwa/
+            with open(path, "rb") as f:
+                return self._send(200, f.read(), types[ext], hdr)
         elif p.startswith("/api/possess/hls/"):   # HLS from tsukue_rtc (127.0.0.1:5709/hls/...)
             name = p[len("/api/possess/hls/"):]
             if not possessed() or "/" in name or ".." in name:
